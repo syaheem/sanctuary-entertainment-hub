@@ -1,0 +1,8 @@
+{
+  "id": "entertainment",
+  "name": "Entertainment Hub",
+  "tagline": "Watch & play with intention",
+  "themeColor": "#e11d48",
+  "icon": "clapperboard",
+  "entry": "./index.html"
+}

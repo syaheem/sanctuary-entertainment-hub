@@ -1,0 +1,22 @@
+{
+  "manifest_version": 3,
+  "name": "Sanctuary AI Guard",
+  "version": "1.0.0",
+  "description": "AI-evaluates every browser site and drains your shared Sanctuary Dopamine Vault in real time.",
+  "permissions": ["tabs", "storage", "alarms", "scripting"],
+  "host_permissions": ["<all_urls>"],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Sanctuary AI Guard"
+  },
+  "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}

@@ -1,0 +1,13 @@
+{
+  "name": "sanctuary-desktop",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Native Windows Tauri v2 Multi-WebView shell hosting real TikTok & Sanctuary Hub",
+  "scripts": {
+    "tauri:dev": "tauri dev",
+    "tauri:build": "tauri build"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2"
+  }
+}

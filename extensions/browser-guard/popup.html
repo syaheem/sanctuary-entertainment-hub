@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Sanctuary AI Guard</title>
+    <style>
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        width: 320px;
+        background: #070a0b;
+        color: #f4f4f5;
+        font-family: system-ui, -apple-system, Segoe UI, sans-serif;
+        padding: 16px;
+      }
+      .card {
+        background: rgba(255, 255, 255, 0.04);
+        border: 1px solid rgba(255, 255, 255, 0.1);
+        border-radius: 16px;
+        padding: 12px 14px;
+        margin-top: 10px;
+      }
+      .eyebrow {
+        font-size: 9px;
+        letter-spacing: 0.2em;
+        text-transform: uppercase;
+        color: #6ee7b7;
+        font-weight: 700;
+      }
+      .row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+      .vault-time { font-size: 26px; font-weight: 700; margin-top: 4px; font-variant-numeric: tabular-nums; }
+      .pill {
+        display: inline-flex;
+        align-items: center;
+        padding: 3px 8px;
+        border-radius: 999px;
+        font-size: 10px;
+        font-weight: 700;
+      }
+      .pill-green { background: rgba(16, 185, 129, 0.18); color: #a7f3d0; border: 1px solid rgba(52, 211, 153, 0.35); }
+      .pill-amber { background: rgba(245, 158, 11, 0.18); color: #fde68a; border: 1px solid rgba(251, 191, 36, 0.35); }
+      .pill-red { background: rgba(225, 29, 72, 0.22); color: #fecdd3; border: 1px solid rgba(251, 113, 133, 0.4); }
+      .site-title { font-size: 13px; font-weight: 600; margin: 6px 0 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .site-reason { font-size: 11px; color: #a1a1aa; line-height: 1.45; margin: 6px 0 0; }
+      .btns { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 12px; }
+      button {
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        background: rgba(255, 255, 255, 0.06);
+        color: #f4f4f5;
+        border-radius: 12px;
+        padding: 8px 10px;
+        font-size: 11px;
+        font-weight: 600;
+        cursor: pointer;
+      }
+      button:hover { background: rgba(255, 255, 255, 0.12); }
+      .btn-primary {
+        width: 100%;
+        margin-top: 8px;
+        background: #34d399;
+        border-color: #34d399;
+        color: #050708;
+      }
+      .btn-primary:hover { background: #6ee7b7; }
+    </style>
+  </head>
+  <body>
+    <div class="row">
+      <div>
+        <div class="eyebrow">Sanctuary AI Guard</div>
+        <div id="vault-time" class="vault-time">--:--</div>
+      </div>
+      <span id="vault-status" class="pill pill-green">Synced</span>
+    </div>
+
+    <div class="card">
+      <div class="row">
+        <span style="font-size:10px;color:#a1a1aa;text-transform:uppercase;letter-spacing:0.12em;">Current Tab</span>
+        <span id="mult-pill" class="pill pill-amber">--</span>
+      </div>
+      <div id="site-title" class="site-title">Checking active tab...</div>
+      <div id="site-meta" style="font-size:11px;color:#71717a;"></div>
+      <p id="site-reason" class="site-reason"></p>
+    </div>
+
+    <div class="btns">
+      <button id="btn-whitelist" type="button">Whitelist (0x)</button>
+      <button id="btn-pause" type="button">Pause Guard</button>
+    </div>
+    <button id="btn-reeval" type="button" style="width:100%;margin-top:8px;">Re-evaluate Tab with AI</button>
+    <button id="btn-open-hub" type="button" class="btn-primary">Open Sanctuary Hub</button>
+
+    <script src="popup.js"></script>
+  </body>
+</html>

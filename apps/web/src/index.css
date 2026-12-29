@@ -1,0 +1,163 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    color-scheme: dark;
+    --font-display: 'Cormorant Garamond', Georgia, serif;
+    --font-sans: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+  }
+
+  body {
+    background-color: #07080a;
+    color: #edece8;
+    font-family: var(--font-sans);
+    overflow-x: hidden;
+  }
+
+  .font-display {
+    font-family: var(--font-display);
+  }
+
+  .font-mono-num {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Luxury architectural glass surfaces */
+.glass-panel {
+  background: linear-gradient(
+    145deg,
+    rgba(22, 24, 29, 0.72) 0%,
+    rgba(10, 12, 16, 0.88) 100%
+  );
+  backdrop-filter: blur(24px) saturate(140%);
+  -webkit-backdrop-filter: blur(24px) saturate(140%);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  box-shadow:
+    0 24px 60px -20px rgba(0, 0, 0, 0.78),
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.1);
+}
+
+.glass-card {
+  background: linear-gradient(
+    160deg,
+    rgba(26, 29, 36, 0.62) 0%,
+    rgba(12, 14, 19, 0.82) 100%
+  );
+  backdrop-filter: blur(18px) saturate(130%);
+  -webkit-backdrop-filter: blur(18px) saturate(130%);
+  border: 1px solid rgba(255, 255, 255, 0.075);
+  box-shadow:
+    0 12px 32px -12px rgba(0, 0, 0, 0.68),
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.07);
+  transition: border-color 240ms ease, transform 240ms ease, box-shadow 240ms ease;
+}
+
+.glass-card:hover {
+  border-color: rgba(255, 255, 255, 0.14);
+  box-shadow:
+    0 18px 40px -14px rgba(0, 0, 0, 0.78),
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.11);
+}
+
+/* Subtle architectural grid masked radially */
+.architectural-grid {
+  background-image:
+    linear-gradient(to right, rgba(255, 255, 255, 0.025) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.025) 1px, transparent 1px);
+  background-size: 64px 64px;
+  mask-image: radial-gradient(ellipse 80% 65% at 50% 25%, #000 30%, transparent 100%);
+  -webkit-mask-image: radial-gradient(ellipse 80% 65% at 50% 25%, #000 30%, transparent 100%);
+}
+
+/* Procedural diagonal volumetric light shafts */
+.volumetric-beams {
+  position: relative;
+}
+
+.volumetric-beams::before {
+  content: '';
+  position: absolute;
+  inset: -40% -20%;
+  pointer-events: none;
+  background:
+    linear-gradient(
+      118deg,
+      transparent 18%,
+      var(--beam-1, rgba(234, 186, 102, 0.085)) 28%,
+      transparent 38%
+    ),
+    linear-gradient(
+      112deg,
+      transparent 48%,
+      var(--beam-2, rgba(234, 186, 102, 0.055)) 56%,
+      transparent 66%
+    ),
+    radial-gradient(
+      ellipse 55% 45% at 78% 18%,
+      var(--beam-glow, rgba(234, 186, 102, 0.14)),
+      transparent 70%
+    );
+  transition: background 700ms ease, opacity 700ms ease;
+}
+
+.beams-obsidian {
+  --beam-1: rgba(234, 196, 126, 0.075);
+  --beam-2: rgba(125, 155, 205, 0.05);
+  --beam-glow: rgba(217, 163, 74, 0.12);
+}
+
+.beams-dusk {
+  --beam-1: rgba(245, 158, 66, 0.12);
+  --beam-2: rgba(217, 107, 67, 0.07);
+  --beam-glow: rgba(235, 146, 58, 0.2);
+}
+
+.beams-emerald {
+  --beam-1: rgba(52, 211, 153, 0.095);
+  --beam-2: rgba(16, 185, 129, 0.055);
+  --beam-glow: rgba(52, 211, 153, 0.16);
+}
+
+.beams-crimson {
+  --beam-1: rgba(244, 63, 94, 0.11);
+  --beam-2: rgba(190, 18, 60, 0.065);
+  --beam-glow: rgba(225, 29, 72, 0.18);
+}
+
+.beams-locked {
+  --beam-1: rgba(129, 140, 248, 0.065);
+  --beam-2: rgba(71, 85, 105, 0.06);
+  --beam-glow: rgba(99, 102, 241, 0.11);
+}
+
+/* Subtle cinematic film grain */
+.film-grain {
+  background-image: radial-gradient(rgba(255, 255, 255, 0.03) 1px, transparent 0);
+  background-size: 24px 24px;
+}
+
+/* Custom minimal scrollbar */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: #07080a;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.12);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.24);
+}

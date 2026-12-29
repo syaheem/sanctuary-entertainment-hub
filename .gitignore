@@ -1,0 +1,19 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Builds
+dist/
+build/
+target/
+
+# Local env & secrets
+.env
+.env.local
+.env.*.local
+supabase_password.txt
+
+# OS & editor
+.DS_Store
+Thumbs.db
+*.log

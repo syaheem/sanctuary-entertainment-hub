@@ -1,0 +1,13 @@
+{
+  "name": "entertainment-hub",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Cross-device anti-cheap-dopamine Entertainment Hub (Windows PC + Android)",
+  "scripts": {
+    "dev": "npm --prefix apps/web run dev",
+    "build": "npm --prefix apps/web run build",
+    "preview": "npm --prefix apps/web run preview",
+    "desktop": "npm --prefix apps/desktop run tauri:dev",
+    "desktop:build": "npm --prefix apps/desktop run tauri:build"
+  }
+}

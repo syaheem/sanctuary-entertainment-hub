@@ -1,0 +1,647 @@
+import { useState } from 'react'
+import {
+  Clock,
+  Cloud,
+  Laptop,
+  Lock,
+  LogIn,
+  LogOut,
+  Plus,
+  Shield,
+  ShieldAlert,
+  Smartphone,
+  Trash2,
+  TrendingDown,
+  Zap,
+} from 'lucide-react'
+import type {
+  BudgetConfig,
+  ConnectedDevice,
+  DailyLedger,
+  DopamineTier,
+  EnforcementMatchType,
+  EnforcementMode,
+  EnforcementPlatform,
+  EnforcementRule,
+  PendingRuleChange,
+  SyncSettings,
+} from '../types'
+import {
+  formatCountdownUntil,
+  formatMinutesHuman,
+  getActiveTaperInfo,
+} from '../lib/budgetEngine'
+import { getSavedMobileGeminiKey, saveMobileGeminiKey } from '../lib/bookAi'
+
+interface BudgetAndRulesViewProps {
+  config: BudgetConfig
+  ledger: DailyLedger
+  enforcementRules: EnforcementRule[]
+  devices: ConnectedDevice[]
+  syncSettings: SyncSettings
+  syncStatus: 'connected' | 'error' | 'offline'
+  syncMessage: string
+  supabaseConfigured: boolean
+  userEmail: string | null
+  onGoogleSignIn: () => void
+  onSignOut: () => void
+  onRequestRuleChange: (
+    field: PendingRuleChange['field'],
+    newValue: number | boolean,
+    label: string,
+  ) => void
+  onCancelPendingChange: (id: string) => void
+  onToggleHideShorts: () => void
+  onAddEnforcementRule: (rule: Omit<EnforcementRule, 'id'>) => void
+  onToggleEnforcementRule: (id: string) => void
+  onDeleteEnforcementRule: (id: string) => void
+  onSaveSyncSettings: (settings: SyncSettings) => void
+  onSimulateDrain: (tier: DopamineTier, minutes: number) => void
+  onResetTodayDev: () => void
+}
+
+export function BudgetAndRulesView({
+  config,
+  ledger,
+  enforcementRules,
+  devices,
+  syncSettings,
+  syncStatus,
+  syncMessage,
+  supabaseConfigured,
+  userEmail,
+  onGoogleSignIn,
+  onSignOut,
+  onRequestRuleChange,
+  onCancelPendingChange,
+  onToggleHideShorts,
+  onAddEnforcementRule,
+  onToggleEnforcementRule,
+  onDeleteEnforcementRule,
+  onSaveSyncSettings,
+  onSimulateDrain,
+  onResetTodayDev,
+}: BudgetAndRulesViewProps) {
+  const taper = getActiveTaperInfo(config)
+
+  const [dailyMinsDraft, setDailyMinsDraft] = useState(String(config.baseDailyMinutes))
+  const [redCapDraft, setRedCapDraft] = useState(String(config.redSubcapMinutes))
+  const [redMultDraft, setRedMultDraft] = useState(String(config.tierMultipliers.red))
+  const [mobileGeminiKey, setMobileGeminiKey] = useState(() => getSavedMobileGeminiKey())
+  const [mobileKeySaved, setMobileKeySaved] = useState(false)
+
+  const [rulePlatform, setRulePlatform] = useState<EnforcementPlatform>('both')
+  const [ruleType, setRuleType] = useState<EnforcementMatchType>('domain')
+  const [ruleIdInput, setRuleIdInput] = useState('')
+  const [ruleLabelInput, setRuleLabelInput] = useState('')
+  const [ruleMode, setRuleMode] = useState<EnforcementMode>('block_always')
+  const [ruleTier, setRuleTier] = useState<DopamineTier>('red')
+
+  const [syncDraft, setSyncDraft] = useState<SyncSettings>(syncSettings)
+
+  const handleAddRule = (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!ruleIdInput.trim()) return
+    onAddEnforcementRule({
+      platform: rulePlatform,
+      matchType: ruleType,
+      identifier: ruleIdInput.trim(),
+      label: ruleLabelInput.trim() || ruleIdInput.trim(),
+      mode: ruleMode,
+      tier: ruleTier,
+      enabled: true,
+    })
+    setRuleIdInput('')
+    setRuleLabelInput('')
+  }
+
+  return (
+    <div className="space-y-6">
+      {/* Wing Header */}
+      <div className="px-1">
+        <span className="text-[10px] font-semibold uppercase tracking-[0.24em] text-zinc-400">
+          Wing V · Architecture & Enforcement
+        </span>
+        <h2 className="font-display mt-1 text-3xl font-medium text-white sm:text-4xl">
+          Vault Governance & Sync
+        </h2>
+      </div>
+
+      {/* Taper Schedule Stepping Stones */}
+      <section className="glass-panel rounded-3xl p-5 sm:p-6">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 className="font-display flex items-center gap-2 text-2xl font-medium text-white">
+              <TrendingDown className="h-5 w-5 text-emerald-400" />
+              Automatic Taper Schedule
+            </h3>
+            <p className="mt-1 text-xs text-zinc-400">
+              Currently on <strong className="text-white">Day {taper.dayNumber}</strong> ·{' '}
+              <strong className="text-amber-200">
+                {formatMinutesHuman(taper.effectiveDailyMinutes * 60)}/day
+              </strong>
+              {taper.daysUntilNextPhase !== null && taper.nextPhaseMinutes !== null && (
+                <>
+                  {' '}
+                  · Steps down to{' '}
+                  <strong className="text-emerald-300">
+                    {formatMinutesHuman(taper.nextPhaseMinutes * 60)}
+                  </strong>{' '}
+                  in <strong>{taper.daysUntilNextPhase} days</strong>
+                </>
+              )}
+            </p>
+          </div>
+          <span className="rounded-full border border-white/10 bg-black/40 px-3.5 py-1.5 text-[11px] text-zinc-300">
+            Resets daily at {String(config.resetHour).padStart(2, '0')}:00
+          </span>
+        </div>
+
+        <div className="mt-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          {config.taperSchedule.map((phase, idx) => {
+            const active = idx === taper.phaseIndex
+            return (
+              <div
+                key={phase.label}
+                className={`relative overflow-hidden rounded-2xl border p-4 transition ${
+                  active
+                    ? 'border-amber-300/50 bg-amber-400/[0.08] shadow-[0_0_30px_-10px_rgba(251,191,36,0.35)]'
+                    : 'border-white/[0.07] bg-black/40'
+                }`}
+              >
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-medium text-zinc-400">
+                    Days {phase.startDay}–{phase.endDay > 9000 ? '∞' : phase.endDay}
+                  </span>
+                  {active && (
+                    <span className="rounded-full bg-amber-400/20 px-2 py-0.5 text-[9px] font-semibold uppercase tracking-wider text-amber-200">
+                      Active
+                    </span>
+                  )}
+                </div>
+                <div className="font-mono-num mt-2 text-2xl font-semibold text-white">
+                  {formatMinutesHuman(phase.dailyMinutes * 60)}
+                  <span className="text-xs font-normal text-zinc-500"> / day</span>
+                </div>
+                <div className="mt-1 text-xs text-zinc-400">{phase.label}</div>
+              </div>
+            )
+          })}
+        </div>
+      </section>
+
+      {/* Budget Rules + 24h Anti-Impulse Cooldown */}
+      <section className="glass-panel rounded-3xl p-5 sm:p-6">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 className="font-display flex items-center gap-2 text-2xl font-medium text-white">
+              <Clock className="h-5 w-5 text-amber-300" />
+              Weights & 24-Hour Anti-Impulse Lock
+            </h3>
+            <p className="mt-1 text-xs text-zinc-400">
+              <strong className="text-emerald-300">Stricter</strong> rules take effect immediately.{' '}
+              <strong className="text-amber-200">Loosening</strong> a limit queues for 24 hours.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={onToggleHideShorts}
+              className={`rounded-full border px-3.5 py-1.5 text-xs font-medium transition ${
+                config.hideShorts
+                  ? 'border-emerald-400/35 bg-emerald-500/15 text-emerald-200'
+                  : 'border-white/10 bg-black/40 text-zinc-400'
+              }`}
+            >
+              Hide Shorts: {config.hideShorts ? 'ON' : 'OFF'}
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                onRequestRuleChange(
+                  'strictMode',
+                  !config.strictMode,
+                  config.strictMode ? 'Disable Strict Mode' : 'Enable Strict Mode',
+                )
+              }
+              className={`flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-medium transition ${
+                config.strictMode
+                  ? 'border-rose-400/40 bg-rose-500/15 text-rose-200'
+                  : 'border-white/10 bg-black/40 text-zinc-300 hover:text-white'
+              }`}
+            >
+              <Lock className="h-3.5 w-3.5" />
+              Strict Mode: {config.strictMode ? 'ON' : 'OFF'}
+            </button>
+          </div>
+        </div>
+
+        <div className="mt-5 grid gap-4 md:grid-cols-3">
+          <div className="glass-card rounded-2xl p-4">
+            <label className="text-xs font-semibold text-zinc-200">
+              Starting Daily Limit (min)
+            </label>
+            <p className="mt-0.5 text-[11px] text-zinc-500">
+              Current: {config.baseDailyMinutes}m ({formatMinutesHuman(config.baseDailyMinutes * 60)})
+            </p>
+            <div className="mt-3 flex gap-2">
+              <input
+                type="number"
+                min={30}
+                max={720}
+                step={30}
+                value={dailyMinsDraft}
+                onChange={(e) => setDailyMinsDraft(e.target.value)}
+                className="w-full rounded-xl border border-white/10 bg-black/50 px-3 py-2 text-xs text-white"
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  const val = Math.max(30, Math.min(720, parseInt(dailyMinsDraft, 10) || 480))
+                  onRequestRuleChange(
+                    'baseDailyMinutes',
+                    val,
+                    `Change daily limit to ${formatMinutesHuman(val * 60)}`,
+                  )
+                }}
+                className="rounded-xl bg-white/10 px-3.5 py-2 text-xs font-semibold text-white hover:bg-white/20"
+              >
+                Apply
+              </button>
+            </div>
+          </div>
+
+          <div className="glass-card rounded-2xl p-4">
+            <label className="text-xs font-semibold text-rose-200">
+              Red Cheap-Dopamine Cap (min/day)
+            </label>
+            <p className="mt-0.5 text-[11px] text-zinc-500">
+              Current: {config.redSubcapMinutes} real min/day max
+            </p>
+            <div className="mt-3 flex gap-2">
+              <input
+                type="number"
+                min={0}
+                max={180}
+                step={5}
+                value={redCapDraft}
+                onChange={(e) => setRedCapDraft(e.target.value)}
+                className="w-full rounded-xl border border-white/10 bg-black/50 px-3 py-2 text-xs text-white"
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  const val = Math.max(0, Math.min(180, parseInt(redCapDraft, 10) || 0))
+                  onRequestRuleChange(
+                    'redSubcapMinutes',
+                    val,
+                    `Change Red sub-cap to ${val} min/day`,
+                  )
+                }}
+                className="rounded-xl bg-white/10 px-3.5 py-2 text-xs font-semibold text-white hover:bg-white/20"
+              >
+                Apply
+              </button>
+            </div>
+          </div>
+
+          <div className="glass-card rounded-2xl p-4">
+            <label className="text-xs font-semibold text-rose-200">Red Tier Burn Multiplier</label>
+            <p className="mt-0.5 text-[11px] text-zinc-500">
+              Current: {config.tierMultipliers.red}x (10m ={' '}
+              {Math.round(10 * config.tierMultipliers.red)}m)
+            </p>
+            <div className="mt-3 flex gap-2">
+              <input
+                type="number"
+                min={1}
+                max={5}
+                step={0.5}
+                value={redMultDraft}
+                onChange={(e) => setRedMultDraft(e.target.value)}
+                className="w-full rounded-xl border border-white/10 bg-black/50 px-3 py-2 text-xs text-white"
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  const val = Math.max(1, Math.min(5, parseFloat(redMultDraft) || 2.5))
+                  onRequestRuleChange(
+                    'redMultiplier',
+                    val,
+                    `Change Red drain multiplier to ${val}x`,
+                  )
+                }}
+                className="rounded-xl bg-white/10 px-3.5 py-2 text-xs font-semibold text-white hover:bg-white/20"
+              >
+                Apply
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* Pending 24-Hour Cooldown Queue */}
+        {config.pendingChanges.length > 0 && (
+          <div className="mt-5 rounded-2xl border border-amber-400/35 bg-amber-950/25 p-4 backdrop-blur-md">
+            <h4 className="flex items-center gap-2 text-xs font-semibold text-amber-200">
+              <ShieldAlert className="h-4 w-4 text-amber-400" />
+              Pending Rule Loosening (24-Hour Cooldown Active)
+            </h4>
+            <div className="mt-3 space-y-2">
+              {config.pendingChanges.map((change) => (
+                <div
+                  key={change.id}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-black/40 px-3.5 py-2.5 text-xs"
+                >
+                  <div>
+                    <span className="font-medium text-amber-100">{change.label}</span>
+                    <span className="ml-2 text-zinc-400">
+                      Activates in {formatCountdownUntil(change.activatesAt)}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onCancelPendingChange(change.id)}
+                    className="rounded-full bg-emerald-500/20 px-3 py-1 text-[11px] font-semibold text-emerald-200 hover:bg-emerald-500/30"
+                  >
+                    Keep Strict (Cancel)
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Dev Sandbox Simulation */}
+        {!config.strictMode && (
+          <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-white/[0.07] pt-4 text-xs">
+            <span className="flex items-center gap-1.5 text-zinc-500">
+              <Zap className="h-3.5 w-3.5" /> Sandbox testing (hidden once Strict Mode is ON):
+            </span>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => onSimulateDrain('red', 10)}
+                className="rounded-full border border-rose-400/30 bg-rose-500/10 px-3 py-1 text-[11px] text-rose-200 hover:bg-rose-500/20"
+              >
+                Simulate +10m Red (-{Math.round(10 * config.tierMultipliers.red)}m)
+              </button>
+              <button
+                type="button"
+                onClick={() => onSimulateDrain('amber', 60)}
+                className="rounded-full border border-amber-300/30 bg-amber-400/10 px-3 py-1 text-[11px] text-amber-200 hover:bg-amber-400/20"
+              >
+                Simulate +1h Amber
+              </button>
+              <button
+                type="button"
+                onClick={onResetTodayDev}
+                className="rounded-full border border-white/15 bg-white/5 px-3 py-1 text-[11px] text-zinc-200 hover:bg-white/15"
+              >
+                Reset Today ({formatMinutesHuman(ledger.startingCreditsSec)})
+              </button>
+            </div>
+          </div>
+        )}
+      </section>
+
+      {/* Hard OS Enforcement Rules */}
+      <section className="glass-panel rounded-3xl p-5 sm:p-6">
+        <h3 className="font-display flex items-center gap-2 text-2xl font-medium text-white">
+          <Shield className="h-5 w-5 text-amber-300" />
+          Hard OS Blocklist & Tracked Apps
+        </h3>
+        <p className="mt-1 text-xs text-zinc-400">
+          Synced directly to the Windows browser guard / Rust watchdog (Phase 2) and Android Kotlin
+          Accessibility blocker (Phase 3).
+        </p>
+
+        <form onSubmit={handleAddRule} className="mt-4 grid gap-2 sm:grid-cols-12">
+          <select
+            value={rulePlatform}
+            onChange={(e) => setRulePlatform(e.target.value as EnforcementPlatform)}
+            className="rounded-2xl border border-white/10 bg-black/50 px-3 py-2.5 text-xs text-white sm:col-span-2"
+          >
+            <option value="both" className="bg-[#0d0f12]">PC + Android</option>
+            <option value="windows" className="bg-[#0d0f12]">Windows Only</option>
+            <option value="android" className="bg-[#0d0f12]">Android Only</option>
+          </select>
+          <select
+            value={ruleType}
+            onChange={(e) => setRuleType(e.target.value as EnforcementMatchType)}
+            className="rounded-2xl border border-white/10 bg-black/50 px-3 py-2.5 text-xs text-white sm:col-span-2"
+          >
+            <option value="domain" className="bg-[#0d0f12]">Website Domain</option>
+            <option value="process" className="bg-[#0d0f12]">Windows .exe</option>
+            <option value="package" className="bg-[#0d0f12]">Android Package</option>
+          </select>
+          <input
+            type="text"
+            value={ruleIdInput}
+            onChange={(e) => setRuleIdInput(e.target.value)}
+            placeholder="reddit.com, steam.exe, com.instagram.android"
+            className="rounded-2xl border border-white/10 bg-black/50 px-3.5 py-2.5 text-xs text-white placeholder-zinc-500 sm:col-span-3"
+          />
+          <input
+            type="text"
+            value={ruleLabelInput}
+            onChange={(e) => setRuleLabelInput(e.target.value)}
+            placeholder="Friendly label"
+            className="rounded-2xl border border-white/10 bg-black/50 px-3.5 py-2.5 text-xs text-white placeholder-zinc-500 sm:col-span-2"
+          />
+          <select
+            value={ruleMode}
+            onChange={(e) => setRuleMode(e.target.value as EnforcementMode)}
+            className="rounded-2xl border border-white/10 bg-black/50 px-3 py-2.5 text-xs text-white sm:col-span-2"
+          >
+            <option value="block_always" className="bg-[#0d0f12]">Block Outside Hub</option>
+            <option value="track_and_lock" className="bg-[#0d0f12]">Track & Lock at 0:00</option>
+            <option value="whitelist_free" className="bg-[#0d0f12]">Whitelist Free (0x)</option>
+          </select>
+          <button
+            type="submit"
+            onClick={() => setRuleTier(ruleMode === 'whitelist_free' ? 'green' : 'red')}
+            className="flex items-center justify-center rounded-2xl bg-white/10 px-3 py-2.5 text-xs font-medium text-white hover:bg-white/20 sm:col-span-1"
+          >
+            <Plus className="h-4 w-4" />
+          </button>
+        </form>
+
+        <div className="mt-4 divide-y divide-white/[0.06] overflow-hidden rounded-2xl border border-white/[0.07] bg-black/40">
+          {enforcementRules.map((rule) => (
+            <div
+              key={rule.id}
+              className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-xs"
+            >
+              <div className="flex min-w-0 items-center gap-3">
+                <input
+                  type="checkbox"
+                  checked={rule.enabled}
+                  onChange={() => onToggleEnforcementRule(rule.id)}
+                  className="h-4 w-4 accent-emerald-400"
+                />
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-medium text-zinc-100">{rule.label}</span>
+                    <code className="rounded-md bg-white/[0.07] px-2 py-0.5 text-[10px] text-zinc-300">
+                      {rule.identifier}
+                    </code>
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-zinc-500">
+                    {rule.platform.toUpperCase()} · {rule.matchType} ·{' '}
+                    {rule.mode.replaceAll('_', ' ')}
+                  </div>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => onDeleteEnforcementRule(rule.id)}
+                className="rounded-full p-1.5 text-zinc-500 hover:text-rose-400"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      {/* Supabase Realtime PC <-> Android Sync */}
+      <section className="glass-panel rounded-3xl p-5 sm:p-6">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 className="font-display flex items-center gap-2 text-2xl font-medium text-white">
+              <Cloud className="h-5 w-5 text-emerald-400" />
+              Cross-Device Realtime Sync
+            </h3>
+            <p className="mt-1 text-xs text-zinc-400">
+              Run <code className="text-zinc-200">supabase/schema.sql</code> in your free Supabase
+              project (\$0/mo) to create all <code className="text-zinc-200">entertainment_*</code>{' '}
+              tables and <code className="text-zinc-200">os_app_summaries</code> with strict RLS,
+              then configure env vars or enter keys below.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {supabaseConfigured && !userEmail && (
+              <button
+                type="button"
+                onClick={onGoogleSignIn}
+                className="flex items-center gap-1.5 rounded-full bg-amber-400/20 px-3.5 py-1.5 text-xs font-semibold text-amber-100 ring-1 ring-amber-300/35 hover:bg-amber-400/30"
+              >
+                <LogIn className="h-3.5 w-3.5" /> Sign in with Google
+              </button>
+            )}
+            {userEmail && (
+              <button
+                type="button"
+                onClick={onSignOut}
+                className="flex items-center gap-1.5 rounded-full border border-emerald-400/35 bg-emerald-500/15 px-3.5 py-1.5 text-xs font-medium text-emerald-200 hover:bg-emerald-500/25"
+              >
+                <LogOut className="h-3.5 w-3.5" /> Sign out ({userEmail})
+              </button>
+            )}
+            <span
+              className={`rounded-full px-3.5 py-1 text-xs font-medium ${
+                syncStatus === 'connected'
+                  ? 'bg-emerald-500/15 text-emerald-300'
+                  : syncStatus === 'error'
+                    ? 'bg-rose-500/15 text-rose-300'
+                    : 'bg-white/[0.07] text-zinc-300'
+              }`}
+            >
+              {syncMessage}
+            </span>
+          </div>
+        </div>
+
+        <div className="mt-4 grid gap-3 sm:grid-cols-2">
+          <input
+            type="text"
+            value={syncDraft.supabaseUrl}
+            onChange={(e) => setSyncDraft({ ...syncDraft, supabaseUrl: e.target.value })}
+            placeholder="Supabase Project URL (https://xxx.supabase.co)"
+            className="rounded-2xl border border-white/10 bg-black/50 px-3.5 py-2.5 text-xs text-white placeholder-zinc-500"
+          />
+          <input
+            type="password"
+            value={syncDraft.supabaseAnonKey}
+            onChange={(e) => setSyncDraft({ ...syncDraft, supabaseAnonKey: e.target.value })}
+            placeholder="Supabase Anon Public Key"
+            className="rounded-2xl border border-white/10 bg-black/50 px-3.5 py-2.5 text-xs text-white placeholder-zinc-500"
+          />
+          <input
+            type="text"
+            value={syncDraft.ownerKey}
+            onChange={(e) => setSyncDraft({ ...syncDraft, ownerKey: e.target.value })}
+            placeholder="Personal Sync Key (same on PC & Phone)"
+            className="rounded-2xl border border-white/10 bg-black/50 px-3.5 py-2.5 text-xs text-white placeholder-zinc-500"
+          />
+          <div className="flex gap-2">
+            <input
+              type="text"
+              value={syncDraft.deviceName}
+              onChange={(e) => setSyncDraft({ ...syncDraft, deviceName: e.target.value })}
+              placeholder="Device Name (e.g. My Windows PC)"
+              className="w-full rounded-2xl border border-white/10 bg-black/50 px-3.5 py-2.5 text-xs text-white placeholder-zinc-500"
+            />
+            <button
+              type="button"
+              onClick={() => onSaveSyncSettings(syncDraft)}
+              className="shrink-0 rounded-2xl bg-emerald-400/20 px-5 py-2.5 text-xs font-semibold text-emerald-100 ring-1 ring-emerald-300/35 hover:bg-emerald-400/30"
+            >
+              Connect
+            </button>
+          </div>
+        </div>
+
+        <div className="mt-4 flex flex-wrap gap-2">
+          {devices.map((dev) => (
+            <div
+              key={dev.id}
+              className="glass-card flex items-center gap-2 rounded-full px-4 py-2 text-xs text-zinc-200"
+            >
+              {dev.platform === 'android' ? (
+                <Smartphone className="h-3.5 w-3.5 text-emerald-400" />
+              ) : (
+                <Laptop className="h-3.5 w-3.5 text-amber-300" />
+              )}
+              <span className="font-medium">{dev.name}</span>
+              <span className="text-[11px] text-zinc-500">({dev.platform})</span>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      {/* Mobile AI Key (Optional for Hosted Phone PWA) */}
+      <section className="glass-panel rounded-3xl p-6">
+        <h3 className="font-display text-2xl font-medium text-white">
+          Mobile AI Key <span className="text-sm font-normal text-zinc-400">(Optional)</span>
+        </h3>
+        <p className="mt-1 text-xs text-zinc-400">
+          When opening the hosted phone app away from your PC, paste a Gemini API key here to enable in-app AI book art, spoiler-safe quizzes, and story arc discovery. Stored <strong>only</strong> inside this device&apos;s browser storage — never uploaded.
+        </p>
+        <div className="mt-4 flex flex-col gap-2 sm:flex-row">
+          <input
+            type="password"
+            value={mobileGeminiKey}
+            onChange={(e) => {
+              setMobileGeminiKey(e.target.value)
+              setMobileKeySaved(false)
+            }}
+            placeholder="AIza... (Gemini API Key)"
+            className="flex-1 rounded-2xl border border-white/10 bg-black/50 px-3.5 py-2.5 text-xs text-white placeholder-zinc-500"
+          />
+          <button
+            type="button"
+            onClick={() => {
+              saveMobileGeminiKey(mobileGeminiKey)
+              setMobileKeySaved(true)
+            }}
+            className="shrink-0 rounded-2xl bg-emerald-400/20 px-5 py-2.5 text-xs font-semibold text-emerald-100 ring-1 ring-emerald-300/35 hover:bg-emerald-400/30"
+          >
+            {mobileKeySaved ? 'Saved Locally' : mobileGeminiKey.trim() ? 'Save Key' : 'Clear Key'}
+          </button>
+        </div>
+      </section>
+    </div>
+  )
+}
