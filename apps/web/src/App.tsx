@@ -426,7 +426,26 @@ export default function App() {
       supabaseClient,
       authUser?.id ?? null,
       (patch) => {
-        setState((prev) => ({ ...prev, ...patch }))
+        let missingOnRemote: MediaItem[] = []
+        setState((prev) => {
+          const next = mergeHubStates(prev, {
+            config: patch.config ?? prev.config,
+            ledger: patch.ledger ?? prev.ledger,
+            ledgerHistory: patch.ledgerHistory ?? prev.ledgerHistory,
+            mediaItems: patch.mediaItems ?? prev.mediaItems,
+            enforcementRules: patch.enforcementRules ?? prev.enforcementRules,
+            devices: patch.devices ?? prev.devices,
+          })
+          // If local device has books/bookmarks that Supabase doesn't have yet, push them up!
+          if (patch.mediaItems) {
+            const remoteIds = new Set(patch.mediaItems.map((m) => m.id))
+            missingOnRemote = prev.mediaItems.filter((m) => !remoteIds.has(m.id))
+          }
+          return next
+        })
+        if (missingOnRemote.length > 0) {
+          void engine.pushMediaItemsBulk(missingOnRemote)
+        }
       },
       (status, detail) => {
         setSyncStatus(status)
@@ -435,6 +454,10 @@ export default function App() {
     )
     if (supabaseClient && authUser?.id) {
       void engine.pushDeviceHeartbeat(syncSettings.deviceName)
+      // Also ensure current local library is backed up to Supabase on sign-in
+      if (stateRef.current.mediaItems.length > 0) {
+        void engine.pushMediaItemsBulk(stateRef.current.mediaItems)
+      }
     }
     return () => {
       engine.disconnect()

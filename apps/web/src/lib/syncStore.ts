@@ -759,6 +759,29 @@ export class SupabaseSyncEngine {
     )
   }
 
+  async pushMediaItemsBulk(items: MediaItem[]): Promise<void> {
+    if (!this.client || !this.userId || items.length === 0) return
+    const uid = this.userId
+    const rows = items.map((item) => ({
+      id: item.id,
+      user_id: uid,
+      category: item.category,
+      title: item.title,
+      subtitle: item.subtitle,
+      url: item.url,
+      thumbnail_url: item.thumbnailUrl,
+      tier: item.tier,
+      status: item.status,
+      progress_current: item.progressCurrent,
+      progress_total: item.progressTotal,
+      notes: item.notes,
+      metadata: item.metadata,
+      created_at: item.createdAt,
+      updated_at: item.updatedAt,
+    }))
+    await this.client.from('entertainment_items').upsert(rows, { onConflict: 'id' })
+  }
+
   async deleteMediaItem(id: string): Promise<void> {
     if (!this.client || !this.userId) return
     await this.client
