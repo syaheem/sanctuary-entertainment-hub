@@ -303,10 +303,12 @@ export function OtherMediaShelf({
   const configRef = useRef(config)
   const onUpdateBenefitRef = useRef(onUpdateSessionBenefit)
   const onStopRef = useRef(onStopSession)
+  const nativeMountedRef = useRef(false)
   ledgerRef.current = ledger
   configRef.current = config
   onUpdateBenefitRef.current = onUpdateSessionBenefit
   onStopRef.current = onStopSession
+  nativeMountedRef.current = nativeMounted
 
   // Optional Chrome Extension details toggle
   const [showExtCard, setShowExtCard] = useState(false)
@@ -460,11 +462,14 @@ export function OtherMediaShelf({
     }
   }, [nativeMounted])
 
-  // Unmount on tab exit
+  // Unmount on tab exit and stop active browser timer so it never leaks onto Books
   useEffect(() => {
     return () => {
       if (isNativeEmbedSupported()) {
         void unmountNativeEmbeddedSite()
+      }
+      if (nativeMountedRef.current) {
+        onStopRef.current()
       }
     }
   }, [])

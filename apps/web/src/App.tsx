@@ -165,6 +165,19 @@ export default function App() {
     activeTab: null,
     recentTabs: [],
   })
+  const [liveYouTubeKeepAlive, setLiveYouTubeKeepAlive] = useState<{
+    mounted: boolean
+    url: string
+    benefitLevel: BenefitLevel
+    multiplier: number
+    title: string
+  }>({
+    mounted: false,
+    url: 'https://www.youtube.com/',
+    benefitLevel: 'entertainment',
+    multiplier: 3.0,
+    title: 'Scrolling YouTube Feed',
+  })
   const onAndroidApk = isCapacitorAndroid()
   const [pcSyncUrl, setPcSyncUrlState] = useState<string>(() => getPcSyncUrl())
   const [pcSyncStatus, setPcSyncStatus] = useState<'synced' | 'offline' | 'syncing'>('offline')
@@ -789,6 +802,27 @@ export default function App() {
     void syncEngineRef.current?.pushLedger(state.ledger)
   }, [state.ledger])
 
+  // Immediately pause YouTube timer when switching to Books (or any other tab)
+  // while keeping the Live YouTube WebView hidden in memory; auto-resume on return.
+  useEffect(() => {
+    if (activeTab !== 'youtube') {
+      setActiveSession((curr) =>
+        curr && curr.sourceType === 'hub_yt' && !curr.paused
+          ? { ...curr, paused: true }
+          : curr,
+      )
+      return
+    }
+    if (liveYouTubeKeepAlive.mounted) {
+      setActiveSession((curr) => {
+        if (!curr || curr.sourceType !== 'hub_yt' || !curr.paused) return curr
+        const gate = isTierBlocked(stateRef.current.ledger, stateRef.current.config, curr.tier)
+        if (gate.blocked) return curr
+        return { ...curr, paused: false }
+      })
+    }
+  }, [activeTab, liveYouTubeKeepAlive.mounted])
+
   const handleAddMediaItem = useCallback(
     (item: Omit<MediaItem, 'id' | 'createdAt' | 'updatedAt'>) => {
       const now = new Date().toISOString()
@@ -1031,6 +1065,8 @@ export default function App() {
                     ledger={state.ledger}
                     items={state.mediaItems}
                     activeSession={activeSession}
+                    liveYouTubeKeepAlive={liveYouTubeKeepAlive}
+                    onUpdateLiveYouTubeKeepAlive={setLiveYouTubeKeepAlive}
                     userFocusTopics={userFocusTopics}
                     googleConnectedEmail={googleConnectedEmail}
                     onOpenGoogleConnect={() => setGoogleModalOpen(true)}

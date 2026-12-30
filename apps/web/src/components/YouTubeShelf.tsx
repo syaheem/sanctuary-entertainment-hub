@@ -41,17 +41,30 @@ import {
 } from '../lib/youtube'
 import {
   getNativeEmbeddedSiteUrl,
+  hideNativeEmbeddedSite,
   isNativeEmbedSupported,
   mountNativeEmbeddedSite,
   resizeNativeEmbeddedSite,
   unmountNativeEmbeddedSite,
 } from '../lib/nativeEmbed'
 
+const YOUTUBE_SCROLL_BURN_MULT = 3.0
+
+export interface LiveYouTubeKeepAlive {
+  mounted: boolean
+  url: string
+  benefitLevel: BenefitLevel
+  multiplier: number
+  title: string
+}
+
 interface YouTubeShelfProps {
   config: BudgetConfig
   ledger: DailyLedger
   items: MediaItem[]
   activeSession: ActiveSession | null
+  liveYouTubeKeepAlive: LiveYouTubeKeepAlive
+  onUpdateLiveYouTubeKeepAlive: (next: LiveYouTubeKeepAlive) => void
   userFocusTopics: string[]
   googleConnectedEmail: string | null
   onOpenGoogleConnect: () => void
@@ -124,6 +137,9 @@ export function YouTubeShelf({
   config,
   ledger,
   items,
+  activeSession,
+  liveYouTubeKeepAlive,
+  onUpdateLiveYouTubeKeepAlive,
   userFocusTopics,
   googleConnectedEmail,
   onOpenGoogleConnect,
@@ -171,13 +187,17 @@ export function YouTubeShelf({
   const embedStageRef = useRef<HTMLDivElement | null>(null)
   const popupRef = useRef<Window | null>(null)
   const [stageMode, setStageMode] = useState<'live_app' | 'curated'>('live_app')
-  const [liveYouTubeUrl, setLiveYouTubeUrl] = useState<string>('https://www.youtube.com/')
+  const [liveYouTubeUrl, setLiveYouTubeUrl] = useState<string>(
+    () => liveYouTubeKeepAlive.url || 'https://www.youtube.com/',
+  )
   const [liveAppWidth, setLiveAppWidth] = useState<'phone' | 'wide'>('wide')
-  const [liveBenefit, setLiveBenefit] = useState<BenefitLevel>('balanced')
+  const [liveBenefit, setLiveBenefit] = useState<BenefitLevel>(() =>
+    liveYouTubeKeepAlive.mounted ? liveYouTubeKeepAlive.benefitLevel : 'entertainment',
+  )
   const [nativeMounted, setNativeMounted] = useState(false)
   const [popupOpen, setPopupOpen] = useState(false)
   const [embedError, setEmbedError] = useState<string | null>(null)
-  const [browsingStatus, setBrowsingStatus] = useState<string>('Browsing YouTube Home')
+  const [browsingStatus, setBrowsingStatus] = useState<string>('Scrolling YouTube Home')
   const [detectedVideo, setDetectedVideo] = useState<{
     videoId: string
     title: string
@@ -197,10 +217,22 @@ export function YouTubeShelf({
   const configRef = useRef(config)
   const focusTopicsRef = useRef(userFocusTopics)
   const onUpdateSessionBenefitRef = useRef(onUpdateSessionBenefit)
+  const onStopSessionRef = useRef(onStopSession)
+  const onSetSessionPausedRef = useRef(onSetSessionPaused)
+  const onUpdateKeepAliveRef = useRef(onUpdateLiveYouTubeKeepAlive)
+  const nativeMountedRef = useRef(nativeMounted)
+  const playingVideoRef = useRef(playingVideo)
+  const activeSessionRef = useRef(activeSession)
   ledgerRef.current = ledger
   configRef.current = config
   focusTopicsRef.current = userFocusTopics
   onUpdateSessionBenefitRef.current = onUpdateSessionBenefit
+  onStopSessionRef.current = onStopSession
+  onSetSessionPausedRef.current = onSetSessionPaused
+  onUpdateKeepAliveRef.current = onUpdateLiveYouTubeKeepAlive
+  nativeMountedRef.current = nativeMounted
+  playingVideoRef.current = playingVideo
+  activeSessionRef.current = activeSession
 
   const amberGate = isTierBlocked(ledger, config, 'amber')
   const redGate = isTierBlocked(ledger, config, 'red')
@@ -214,6 +246,13 @@ export function YouTubeShelf({
         void unmountNativeEmbeddedSite()
         setNativeMounted(false)
       }
+      onUpdateLiveYouTubeKeepAlive({
+        mounted: false,
+        url: 'https://www.youtube.com/',
+        benefitLevel: 'entertainment',
+        multiplier: YOUTUBE_SCROLL_BURN_MULT,
+        title: 'Scrolling YouTube Feed',
+      })
       if (popupRef.current && !popupRef.current.closed) {
         popupRef.current.close()
       }
@@ -221,21 +260,77 @@ export function YouTubeShelf({
       setPopupOpen(false)
       onStopSession()
     }
-  }, [nativeMounted, popupOpen, ledger, config, liveBenefit, onStopSession])
+  }, [nativeMounted, popupOpen, ledger, config, liveBenefit, onStopSession, onUpdateLiveYouTubeKeepAlive])
 
-  // Unmount native WebView when switching back to Curated mode or leaving tab
+  // Unmount native WebView when switching back to Curated mode
   useEffect(() => {
     if (stageMode !== 'live_app' && nativeMounted) {
       void unmountNativeEmbeddedSite()
       setNativeMounted(false)
+      onUpdateLiveYouTubeKeepAlive({
+        mounted: false,
+        url: 'https://www.youtube.com/',
+        benefitLevel: 'entertainment',
+        multiplier: YOUTUBE_SCROLL_BURN_MULT,
+        title: 'Scrolling YouTube Feed',
+      })
       onStopSession()
     }
-  }, [stageMode, nativeMounted, onStopSession])
+  }, [stageMode, nativeMounted, onStopSession, onUpdateLiveYouTubeKeepAlive])
 
+  // Auto-reattach kept-alive Live YouTube WebView when returning from Books/other tabs
+  useEffect(() => {
+    if (!nativeEnv || stageMode !== 'live_app' || !liveYouTubeKeepAlive.mounted || nativeMounted) {
+      return
+    }
+    let cancelled = false
+    const raf = requestAnimationFrame(() => {
+      if (cancelled || !embedStageRef.current) return
+      const r = embedStageRef.current.getBoundingClientRect()
+      if (r.width < 40 || r.height < 40) return
+      void mountNativeEmbeddedSite(
+        liveYouTubeKeepAlive.url || 'https://www.youtube.com/',
+        { x: r.left, y: r.top, width: r.width, height: r.height },
+        { keepCurrentUrl: true },
+      )
+        .then(() => {
+          if (cancelled) return
+          setNativeMounted(true)
+          const sess = activeSessionRef.current
+          if (sess && sess.sourceType === 'hub_yt') {
+            onSetSessionPausedRef.current(false)
+          } else {
+            const preset = BENEFIT_PRESETS[liveYouTubeKeepAlive.benefitLevel]
+            onStartSession(
+              'hub_yt',
+              liveYouTubeKeepAlive.multiplier >= YOUTUBE_SCROLL_BURN_MULT ? 'amber' : preset.tier,
+              liveYouTubeKeepAlive.title || 'Scrolling YouTube Feed',
+              undefined,
+              false,
+              liveYouTubeKeepAlive.benefitLevel,
+              liveYouTubeKeepAlive.multiplier,
+            )
+          }
+        })
+        .catch(() => {
+          // ignore reattach failure
+        })
+    })
+    return () => {
+      cancelled = true
+      cancelAnimationFrame(raf)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  // On tab switch away from YouTube: HIDE (do not destroy) Live YouTube and immediately PAUSE its timer!
   useEffect(() => {
     return () => {
-      if (isNativeEmbedSupported()) {
-        void unmountNativeEmbeddedSite()
+      if (nativeMountedRef.current && isNativeEmbedSupported()) {
+        void hideNativeEmbeddedSite()
+        onSetSessionPausedRef.current(true)
+      } else if (playingVideoRef.current) {
+        onStopSessionRef.current()
       }
       if (popupRef.current && !popupRef.current.closed) {
         popupRef.current.close()
@@ -291,7 +386,7 @@ export function YouTubeShelf({
       inFlightVideoIdRef.current = null
       manualOverrideVideoRef.current = null
       setDetectedVideo(null)
-      setBrowsingStatus('Browsing YouTube Home')
+      setBrowsingStatus('Scrolling YouTube Home')
       return
     }
 
@@ -311,18 +406,25 @@ export function YouTubeShelf({
         if (currentUrl.includes('/results')) {
           setBrowsingStatus('Searching YouTube')
         } else if (currentUrl.includes('/feed/subscriptions')) {
-          setBrowsingStatus('Browsing Subscriptions')
+          setBrowsingStatus('Scrolling Subscriptions')
         } else if (currentUrl.includes('/feed/history')) {
-          setBrowsingStatus('Browsing Watch History')
+          setBrowsingStatus('Scrolling Watch History')
         } else {
-          setBrowsingStatus('Browsing YouTube Home')
+          setBrowsingStatus('Scrolling YouTube Home')
         }
-        setLiveBenefit('balanced')
-        onUpdateSessionBenefitRef.current('balanced', {
-          itemTitle: 'Browsing YouTube',
-          customMultiplier: 1.0,
+        setLiveBenefit('entertainment')
+        onUpdateSessionBenefitRef.current('entertainment', {
+          itemTitle: 'Scrolling YouTube Feed (3x)',
+          customMultiplier: YOUTUBE_SCROLL_BURN_MULT,
           tierOverride: 'amber',
           silent: true,
+        })
+        onUpdateKeepAliveRef.current({
+          mounted: true,
+          url: currentUrl,
+          benefitLevel: 'entertainment',
+          multiplier: YOUTUBE_SCROLL_BURN_MULT,
+          title: 'Scrolling YouTube Feed (3x)',
         })
         return
       }
@@ -428,6 +530,13 @@ export function YouTubeShelf({
           customMultiplier: effectiveMult,
           tierOverride: effectiveTier,
         })
+        onUpdateKeepAliveRef.current({
+          mounted: true,
+          url: currentUrl,
+          benefitLevel: report.benefitLevel,
+          multiplier: effectiveMult,
+          title: meta.title,
+        })
       } catch {
         if (!cancelled && inFlightVideoIdRef.current === parsed.videoId) {
           setBrowsingStatus('Watching YouTube (metadata unavailable — 1.0x)')
@@ -449,10 +558,14 @@ export function YouTubeShelf({
 
   const handleLaunchLiveYouTube = async (overrideUrl?: string) => {
     const targetUrl = overrideUrl ?? liveYouTubeUrl
-    const preset = BENEFIT_PRESETS[liveBenefit]
+    const isFeed = !parseYouTubeVideoUrl(targetUrl)
+    const launchBenefit: BenefitLevel = isFeed ? 'entertainment' : liveBenefit
+    const launchMult = isFeed ? YOUTUBE_SCROLL_BURN_MULT : BENEFIT_PRESETS[launchBenefit].multiplier
+    const launchTier: DopamineTier = isFeed ? 'amber' : BENEFIT_PRESETS[launchBenefit].tier
+    const launchTitle = isFeed ? 'Scrolling YouTube Feed (3x)' : 'Live YouTube Video'
     setEmbedError(null)
 
-    const gate = isTierBlocked(ledger, config, preset.tier)
+    const gate = isTierBlocked(ledger, config, launchTier)
     if (gate.blocked) {
       setEmbedError(gate.reason ?? 'Budget reached for this tier.')
       return
@@ -469,15 +582,23 @@ export function YouTubeShelf({
           height: r.height,
         })
         setLiveYouTubeUrl(targetUrl)
+        setLiveBenefit(launchBenefit)
         setNativeMounted(true)
+        onUpdateLiveYouTubeKeepAlive({
+          mounted: true,
+          url: targetUrl,
+          benefitLevel: launchBenefit,
+          multiplier: launchMult,
+          title: launchTitle,
+        })
         onStartSession(
           'hub_yt',
-          preset.tier,
-          'Live YouTube Home',
+          launchTier,
+          launchTitle,
           undefined,
           false,
-          liveBenefit,
-          preset.multiplier,
+          launchBenefit,
+          launchMult,
         )
       } catch (err) {
         setEmbedError(err instanceof Error ? err.message : 'Failed to mount native YouTube WebView')
@@ -500,15 +621,16 @@ export function YouTubeShelf({
     }
     popupRef.current = popup
     setLiveYouTubeUrl(targetUrl)
+    setLiveBenefit(launchBenefit)
     setPopupOpen(true)
     onStartSession(
       'hub_yt',
-      preset.tier,
-      'YouTube Mini-Window',
+      launchTier,
+      launchTitle,
       undefined,
       false,
-      liveBenefit,
-      preset.multiplier,
+      launchBenefit,
+      launchMult,
     )
   }
 
@@ -517,6 +639,13 @@ export function YouTubeShelf({
       await unmountNativeEmbeddedSite()
       setNativeMounted(false)
     }
+    onUpdateLiveYouTubeKeepAlive({
+      mounted: false,
+      url: 'https://www.youtube.com/',
+      benefitLevel: 'entertainment',
+      multiplier: YOUTUBE_SCROLL_BURN_MULT,
+      title: 'Scrolling YouTube Feed',
+    })
     if (popupRef.current && !popupRef.current.closed) {
       popupRef.current.close()
     }
@@ -1062,10 +1191,17 @@ export function YouTubeShelf({
                   </span>
                 </>
               ) : (
-                <div className="flex items-center gap-2 text-zinc-400">
-                  <span className="h-2 w-2 animate-pulse rounded-full bg-amber-300" />
-                  <span>{browsingStatus} · Auto-evaluator watching (changes timer rate per video)</span>
-                </div>
+                <>
+                  <div className="flex items-center gap-2 text-rose-200">
+                    <span className="h-2 w-2 animate-pulse rounded-full bg-rose-400" />
+                    <span className="font-medium">
+                      {browsingStatus} · Pick a video quickly!
+                    </span>
+                  </div>
+                  <span className="shrink-0 rounded-full border border-rose-400/45 bg-rose-500/20 px-3 py-1 font-mono-num text-[11px] font-bold text-rose-100">
+                    {YOUTUBE_SCROLL_BURN_MULT.toFixed(1)}x Scroll Penalty
+                  </span>
+                </>
               )}
             </div>
           )}

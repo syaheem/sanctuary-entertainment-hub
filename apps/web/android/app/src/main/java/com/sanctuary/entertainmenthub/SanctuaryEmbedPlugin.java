@@ -251,11 +251,31 @@ public class SanctuaryEmbedPlugin extends Plugin {
         return lp;
     }
 
+    private boolean isSameSiteFamily(String urlA, String urlB) {
+        try {
+            if (urlA == null || urlB == null || urlA.isEmpty() || urlB.isEmpty()) return false;
+            Uri a = Uri.parse(urlA);
+            Uri b = Uri.parse(urlB);
+            String ha = a.getHost() != null ? a.getHost().toLowerCase(Locale.ROOT) : "";
+            String hb = b.getHost() != null ? b.getHost().toLowerCase(Locale.ROOT) : "";
+            if (ha.isEmpty() || hb.isEmpty()) return false;
+            if (ha.equals(hb)) return true;
+            boolean ytA = ha.equals("youtube.com") || ha.endsWith(".youtube.com");
+            boolean ytB = hb.equals("youtube.com") || hb.endsWith(".youtube.com");
+            boolean ttA = ha.equals("tiktok.com") || ha.endsWith(".tiktok.com");
+            boolean ttB = hb.equals("tiktok.com") || hb.endsWith(".tiktok.com");
+            return (ytA && ytB) || (ttA && ttB);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     @PluginMethod
     public void mountSite(PluginCall call) {
         String rawUrl = call.getString("url", "");
         boolean allowAnyHttps = Boolean.TRUE.equals(call.getBoolean("allowAnyHttps", false));
+        boolean keepCurrentUrl = Boolean.TRUE.equals(call.getBoolean("keepCurrentUrl", false));
         String validated = validateUrl(rawUrl, allowAnyHttps);
         if (validated == null) {
             call.reject("URL is not allowed inside Sanctuary WebView.");
@@ -386,7 +406,8 @@ public class SanctuaryEmbedPlugin extends Plugin {
                     embeddedWebView.setLayoutParams(lp);
                     embeddedWebView.setVisibility(View.VISIBLE);
                     embeddedWebView.onResume();
-                    if (!validated.equals(lastKnownUrl)) {
+                    boolean shouldKeep = keepCurrentUrl && isSameSiteFamily(lastKnownUrl, validated);
+                    if (!shouldKeep && !validated.equals(lastKnownUrl)) {
                         lastKnownUrl = validated;
                         embeddedWebView.loadUrl(validated);
                     }
@@ -420,6 +441,24 @@ public class SanctuaryEmbedPlugin extends Plugin {
         activity.runOnUiThread(() -> {
             if (embeddedWebView != null && customFullscreenView == null) {
                 embeddedWebView.setLayoutParams(buildLayoutParams(activity, x, y, width, height));
+            }
+            call.resolve();
+        });
+    }
+
+    @PluginMethod
+    public void hideSite(PluginCall call) {
+        Activity activity = getActivity();
+        if (activity == null) {
+            call.resolve();
+            return;
+        }
+        activity.runOnUiThread(() -> {
+            if (customFullscreenView != null) {
+                exitFullscreenOnUi();
+            }
+            if (embeddedWebView != null) {
+                embeddedWebView.setVisibility(View.GONE);
             }
             call.resolve();
         });

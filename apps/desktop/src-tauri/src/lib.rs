@@ -470,6 +470,23 @@ fn validate_allowed_url(raw: &str, allow_any_https: bool) -> Result<Url, String>
     Ok(parsed)
 }
 
+fn same_site_family(a: &str, b: &str) -> bool {
+    let (Ok(ua), Ok(ub)) = (Url::parse(a), Url::parse(b)) else {
+        return false;
+    };
+    let (Some(ha), Some(hb)) = (ua.host_str(), ub.host_str()) else {
+        return false;
+    };
+    let ha = ha.to_lowercase();
+    let hb = hb.to_lowercase();
+    if ha == hb {
+        return true;
+    }
+    let yt = |h: &str| h == "youtube.com" || h.ends_with(".youtube.com");
+    let tt = |h: &str| h == "tiktok.com" || h.ends_with(".tiktok.com");
+    (yt(&ha) && yt(&hb)) || (tt(&ha) && tt(&hb))
+}
+
 #[tauri::command]
 async fn mount_embedded_site(
     app: AppHandle,
@@ -480,6 +497,7 @@ async fn mount_embedded_site(
     width: f64,
     height: f64,
     allow_any_https: Option<bool>,
+    keep_current_url: Option<bool>,
 ) -> Result<(), String> {
     let parsed = validate_allowed_url(&url, allow_any_https.unwrap_or(false))?;
     let window = app
@@ -500,7 +518,9 @@ async fn mount_embedded_site(
 
     if let Some(existing) = app.get_webview(EMBEDDED_LABEL) {
         let current_url = existing.url().ok().map(|u| u.to_string()).unwrap_or_default();
-        if current_url != parsed.as_str() {
+        let should_keep = keep_current_url.unwrap_or(false)
+            && same_site_family(&current_url, parsed.as_str());
+        if !should_keep && current_url != parsed.as_str() {
             let _ = existing.navigate(parsed);
         }
         if !is_fs {
@@ -558,6 +578,31 @@ async fn resize_embedded_site(
             .map_err(|e| e.to_string())?;
         wv.set_size(LogicalSize::new(width, height))
             .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn hide_embedded_site(
+    app: AppHandle,
+    layout: State<'_, EmbedLayoutState>,
+) -> Result<(), String> {
+    let was_fs = {
+        if let Ok(mut guard) = layout.0.lock() {
+            let prev = guard.is_fullscreen;
+            guard.is_fullscreen = false;
+            prev
+        } else {
+            false
+        }
+    };
+    if was_fs {
+        if let Some(win) = app.get_window(MAIN_WINDOW_LABEL) {
+            let _ = win.set_fullscreen(false);
+        }
+    }
+    if let Some(wv) = app.get_webview(EMBEDDED_LABEL) {
+        wv.hide().map_err(|e| e.to_string())?;
     }
     Ok(())
 }
@@ -672,6 +717,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             mount_embedded_site,
             resize_embedded_site,
+            hide_embedded_site,
             unmount_embedded_site,
             get_embedded_site_url,
             get_pc_guard_status,

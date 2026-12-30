@@ -42,8 +42,10 @@ interface SanctuaryEmbedPluginInterface {
     width: number
     height: number
     allowAnyHttps?: boolean
+    keepCurrentUrl?: boolean
   }): Promise<void>
   resizeSite(options: { x: number; y: number; width: number; height: number }): Promise<void>
+  hideSite(): Promise<void>
   unmountSite(): Promise<void>
   getSiteUrl(): Promise<{ url: string | null; title?: string }>
   fetchYouTubeInfo(options: { videoId: string }): Promise<NativeYouTubeMeta>
@@ -100,7 +102,7 @@ function normalizeUrlForMobile(rawUrl: string): string {
 export async function mountNativeEmbeddedSite(
   url: string,
   rect: EmbedRect,
-  options?: { allowAnyHttps?: boolean },
+  options?: { allowAnyHttps?: boolean; keepCurrentUrl?: boolean },
 ): Promise<void> {
   if (isTauriDesktop()) {
     await invoke('mount_embedded_site', {
@@ -110,6 +112,7 @@ export async function mountNativeEmbeddedSite(
       width: rect.width,
       height: rect.height,
       allowAnyHttps: Boolean(options?.allowAnyHttps),
+      keepCurrentUrl: Boolean(options?.keepCurrentUrl),
     })
     return
   }
@@ -121,6 +124,7 @@ export async function mountNativeEmbeddedSite(
       width: rect.width,
       height: rect.height,
       allowAnyHttps: Boolean(options?.allowAnyHttps),
+      keepCurrentUrl: Boolean(options?.keepCurrentUrl),
     })
   }
 }
@@ -142,6 +146,16 @@ export async function resizeNativeEmbeddedSite(rect: EmbedRect): Promise<void> {
       width: rect.width,
       height: rect.height,
     })
+  }
+}
+
+export async function hideNativeEmbeddedSite(): Promise<void> {
+  if (isTauriDesktop()) {
+    await invoke('hide_embedded_site')
+    return
+  }
+  if (isCapacitorAndroid()) {
+    await SanctuaryEmbed.hideSite()
   }
 }
 

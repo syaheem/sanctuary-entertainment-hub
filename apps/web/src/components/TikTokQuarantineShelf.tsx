@@ -142,6 +142,11 @@ export function TikTokQuarantineShelf({
   const embedStageRef = useRef<HTMLDivElement | null>(null)
   const popupRef = useRef<Window | null>(null)
   const nativeEnv = isNativeEmbedSupported()
+  const onStopRef = useRef(onStopSession)
+  const nativeMountedRef = useRef(false)
+  const popupOpenRef = useRef(false)
+  const isPlayingInsideRef = useRef(false)
+  onStopRef.current = onStopSession
 
   // Live Real TikTok Mini-App mode (default inside Tauri Desktop!)
   const [stageMode, setStageMode] = useState<'live_app' | 'curated'>(() =>
@@ -152,6 +157,9 @@ export function TikTokQuarantineShelf({
   const [nativeMounted, setNativeMounted] = useState(false)
   const [popupOpen, setPopupOpen] = useState(false)
   const [embedError, setEmbedError] = useState<string | null>(null)
+  nativeMountedRef.current = nativeMounted
+  popupOpenRef.current = popupOpen
+  isPlayingInsideRef.current = isPlayingInside
 
   const defaultRedMult = config.tierMultipliers.red
   const subcapLeftSec = getRedSubcapRemainingSec(ledger, config)
@@ -317,6 +325,9 @@ export function TikTokQuarantineShelf({
       }
       if (popupRef.current && !popupRef.current.closed) {
         popupRef.current.close()
+      }
+      if (nativeMountedRef.current || popupOpenRef.current || isPlayingInsideRef.current) {
+        onStopRef.current()
       }
     }
   }, [])
