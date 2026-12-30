@@ -737,7 +737,8 @@ export class SupabaseSyncEngine {
 
   async pushMediaItem(item: MediaItem): Promise<void> {
     if (!this.client || !this.userId) return
-    await this.client.from('entertainment_items').upsert(
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(item.id)) return
+    const { error } = await this.client.from('entertainment_items').upsert(
       {
         id: item.id,
         user_id: this.userId,
@@ -757,12 +758,17 @@ export class SupabaseSyncEngine {
       },
       { onConflict: 'id' },
     )
+    if (error) console.warn('Supabase pushMediaItem error:', error.message)
   }
 
   async pushMediaItemsBulk(items: MediaItem[]): Promise<void> {
     if (!this.client || !this.userId || items.length === 0) return
     const uid = this.userId
-    const rows = items.map((item) => ({
+    // entertainment_items.id is a Postgres uuid column; skip non-UUID seed-* items so the batch never rejects
+    const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+    const validItems = items.filter((item) => uuidRe.test(item.id))
+    if (validItems.length === 0) return
+    const rows = validItems.map((item) => ({
       id: item.id,
       user_id: uid,
       category: item.category,
@@ -779,7 +785,8 @@ export class SupabaseSyncEngine {
       created_at: item.createdAt,
       updated_at: item.updatedAt,
     }))
-    await this.client.from('entertainment_items').upsert(rows, { onConflict: 'id' })
+    const { error } = await this.client.from('entertainment_items').upsert(rows, { onConflict: 'id' })
+    if (error) console.warn('Supabase pushMediaItemsBulk error:', error.message)
   }
 
   async deleteMediaItem(id: string): Promise<void> {
