@@ -1168,7 +1168,12 @@ Return JSON matching the schema with 4 options per question, correctIndex 0-3, c
                 : '4 to 5 specific bullet points'
 
             const spoilerRule = includeSpoilers
-              ? 'The reader has ALREADY FINISHED this exact book and wants to read clear chapter synopses to recall every scene and rate each section accurately from 0–10. INCLUDE full plot specifics, twists, betrayals, battles, deaths, revelations, and concrete outcomes FROM THIS BOOK ONLY.'
+              ? `The reader has ALREADY FINISHED this exact book and does NOT want spoiler protection — they forgot the details and need blunt, crystal-clear reminders.
+NO-TEASER / EXPLICIT ALLEGIANCES RULE (MANDATORY):
+- Write plainly like a knowledgeable friend jogging the memory of someone who already read the entire book.
+- NEVER use vague or spoiler-dodging phrasing like "a shocking betrayal", "an ally turns traitor", "a key companion dies", "a secret enemy strikes", or "hidden motives come to light".
+- ALWAYS name BOTH sides explicitly every time: state EXACTLY WHO betrays WHOM (and why/how), WHO stays loyal or is deceived/framed without betraying, WHO dies and WHO kills them, and what exact secret or twist is revealed.
+- Keep every claim strictly grounded in "${title}" itself — zero sequels.`
               : `Keep events strictly spoiler-safe up to roughly page ${cur} of ${tot} (~${pct}% through). Do NOT reveal later-book twists or the ending beyond that point.`
 
             const prompt = `Use Google Search to verify the REAL plot, exact chapter structure, character names, and ending of THIS SINGLE BOOK ONLY:
@@ -1193,10 +1198,11 @@ For each item return:
 - name: specific evocative title grounded in this book's real events
 - timeframe: exact chapter range if verifiable (e.g. "Prologue–Ch. 4", "Ch. 5–8")
 - summary: ${summaryLength}
+- allegianceNotes: ${includeSpoilers ? '1 to 2 blunt sentences explicitly clarifying betrayals, secret loyalties, who did NOT betray whom (e.g. who was deceived or framed), deaths, or major reveals in these chapters (or "" if none occur here)' : 'brief spoiler-safe note on character goals/alliances so far (or "")'}
 - keyMoments: ${momentCount} naming exact scenes, decisions, twists, or revelations
 - standoutCharacters: 2 to 5 real characters featured in these exact chapters
 
-Return ONLY a JSON object with this exact top-level key: {"arcs":[{"id":"ch-1","name":"...","timeframe":"...","summary":"...","keyMoments":["..."],"standoutCharacters":["..."]}]}.`
+Return ONLY a JSON object with this exact top-level key: {"arcs":[{"id":"ch-1","name":"...","timeframe":"...","summary":"...","allegianceNotes":"...","keyMoments":["..."],"standoutCharacters":["..."]}]}.`
 
             const minItemsCount =
               detailLevel === 'deep_chapters' ? 20 : detailLevel === 'chapters' ? 12 : 8
@@ -1215,10 +1221,11 @@ Return ONLY a JSON object with this exact top-level key: {"arcs":[{"id":"ch-1","
                         name: { type: 'string' },
                         timeframe: { type: 'string' },
                         summary: { type: 'string' },
+                        allegianceNotes: { type: 'string' },
                         keyMoments: { type: 'array', items: { type: 'string' } },
                         standoutCharacters: { type: 'array', items: { type: 'string' } },
                       },
-                      required: ['id', 'name', 'timeframe', 'summary', 'keyMoments', 'standoutCharacters'],
+                      required: ['id', 'name', 'timeframe', 'summary', 'allegianceNotes', 'keyMoments', 'standoutCharacters'],
                     },
                   },
                 },
@@ -1252,6 +1259,12 @@ Return ONLY a JSON object with this exact top-level key: {"arcs":[{"id":"ch-1","
                   typeof item.summary === 'string'
                     ? item.summary.trim()
                     : String(item.synopsis ?? item.description ?? ''),
+                allegianceNotes:
+                  typeof item.allegianceNotes === 'string'
+                    ? item.allegianceNotes.trim()
+                    : typeof item.allegiance_notes === 'string'
+                      ? item.allegiance_notes.trim()
+                      : '',
                 keyMoments: Array.isArray(item.keyMoments)
                   ? item.keyMoments.map(String).filter(Boolean)
                   : Array.isArray(item.key_moments)
@@ -1298,7 +1311,10 @@ ${body.summary ? `Context: ${body.summary}` : ''}
 
 STRICT SINGLE-BOOK BOUNDARY:
 - Include ONLY events and characters from "${title}"${author ? ` by ${author}` : ''} itself. NEVER pull scenes, POVs, or twists from sequels, prequels, or other books in the series.
-${includeSpoilers ? 'The reader has already finished this book — include concrete spoilers, twists, dialogue beats, fights, and consequences so they vividly recall this section.' : 'Stay spoiler-safe for events within this section only; do not spoil later sections.'}
+${includeSpoilers ? `The reader has ALREADY FINISHED this book and does NOT want spoiler protection.
+NO-TEASER / EXPLICIT ALLEGIANCES RULE:
+- NEVER write vague teaser phrases like "a shocking betrayal", "an ally turns traitor", or "a key character dies".
+- Explicitly state WHO betrays WHOM (and why/how), WHO stays loyal or is misled without betraying, WHO dies and WHO kills them, and every concrete outcome plainly.` : 'Stay spoiler-safe for events within this section only; do not spoil later sections.'}
 
 Avoid vague generic phrasing. Return ONLY a JSON object with this exact shape: {"recap":"6 to 8 concrete sentences","sceneBullets":["scene 1","scene 2","scene 3","scene 4","scene 5","scene 6"]}`
 

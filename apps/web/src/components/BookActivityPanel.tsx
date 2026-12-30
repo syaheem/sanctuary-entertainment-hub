@@ -45,6 +45,7 @@ interface ArcRankingEntry {
   name: string
   timeframe: string
   summary: string
+  allegianceNotes?: string
   keyMoments?: string[]
   standoutCharacters?: string[]
   deepRecap?: BookArcDeepRecap
@@ -350,6 +351,10 @@ export function BookActivityPanel({ book, onUpdateBook }: BookActivityPanelProps
           name: a.name,
           timeframe: a.timeframe,
           summary: a.summary,
+          allegianceNotes:
+            typeof a.allegianceNotes === 'string' && a.allegianceNotes.trim()
+              ? a.allegianceNotes.trim()
+              : undefined,
           keyMoments: Array.isArray(a.keyMoments) ? a.keyMoments : undefined,
           standoutCharacters: Array.isArray(a.standoutCharacters) ? a.standoutCharacters : undefined,
           deepRecap: prev?.deepRecap,
@@ -981,6 +986,17 @@ export function BookActivityPanel({ book, onUpdateBook }: BookActivityPanelProps
                         </span>
                       </div>
                       <p className="mt-2.5 text-[13px] leading-relaxed text-zinc-100">{arc.summary}</p>
+
+                      {arc.allegianceNotes && (
+                        <div className="mt-3 rounded-2xl border border-rose-400/25 bg-rose-500/[0.07] px-3.5 py-2.5">
+                          <p className="text-[10px] font-semibold uppercase tracking-[0.16em] text-rose-200/90">
+                            Clear Facts · Betrayals &amp; Loyalties
+                          </p>
+                          <p className="mt-1 text-xs leading-relaxed text-rose-50/95">
+                            {arc.allegianceNotes}
+                          </p>
+                        </div>
+                      )}
 
                       {arc.keyMoments && arc.keyMoments.length > 0 && (
                         <ul className="mt-3 space-y-1.5 rounded-2xl border border-white/[0.07] bg-black/35 p-3">

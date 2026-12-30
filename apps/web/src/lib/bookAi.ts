@@ -30,6 +30,7 @@ export interface BookArcItem {
   name: string
   timeframe: string
   summary: string
+  allegianceNotes?: string
   keyMoments?: string[]
   standoutCharacters?: string[]
   deepRecap?: BookArcDeepRecap
@@ -303,6 +304,12 @@ function normalizeArcsResponse(raw: unknown): BookArcItem[] | null {
         typeof item.summary === 'string'
           ? item.summary.trim()
           : String(item.synopsis ?? item.description ?? ''),
+      allegianceNotes:
+        typeof item.allegianceNotes === 'string' && item.allegianceNotes.trim()
+          ? item.allegianceNotes.trim()
+          : typeof item.allegiance_notes === 'string' && item.allegiance_notes.trim()
+            ? item.allegiance_notes.trim()
+            : undefined,
       keyMoments: Array.isArray(item.keyMoments)
         ? item.keyMoments.map(String).filter(Boolean)
         : Array.isArray(item.key_moments)
@@ -372,13 +379,13 @@ export async function discoverBookArcs(params: {
       ? '5 to 7 concrete sentences giving a full readable chapter synopsis'
       : '4 to 6 concrete sentences giving a standalone readable chapter synopsis'
   const spoilerText = includeSpoilers
-    ? 'Include FULL concrete spoilers, twists, battles, deaths, revelations, and outcomes FROM THIS BOOK ONLY.'
+    ? 'NO-TEASER / EXPLICIT ALLEGIANCES RULE: The reader already finished this book. Include FULL concrete spoilers FROM THIS BOOK ONLY. NEVER write vague teasers like "an ally betrays them" or "a key character dies". Explicitly name WHO betrays WHOM (and why), WHO stays loyal or is deceived without betraying, WHO kills WHOM, and every twist plainly.'
     : `Keep spoiler-safe up to page ${params.currentPage ?? 0} of ${params.totalPages ?? 300}.`
   const anchor = `"${params.title}"${params.author ? ` by ${params.author}` : ''}${params.publishYear ? ` (${params.publishYear})` : ''}${params.bookBlurb ? ` — Blurb: ${params.bookBlurb.slice(0, 350)}` : ''}`
   const prompt = `Use Google Search to verify the real plot of THIS SINGLE BOOK ONLY: ${anchor}.
 Break it down into ${countText}. ${spoilerText}
 STRICT SINGLE-BOOK BOUNDARY: Include ONLY events, characters, POVs, and twists from "${params.title}" itself — NEVER include sequels, prequels, later books in the series, or other books sharing a similar title. Stop at the exact ending of "${params.title}".
-Never use vague filler. Return strict JSON: {"arcs":[{"id":"ch-1","name":"...","timeframe":"Prologue–Ch. 4","summary":"${summaryLen}","keyMoments":["specific scene 1","specific scene 2","specific scene 3","specific scene 4"],"standoutCharacters":["Name 1","Name 2"]}]}`
+Never use vague filler. Return strict JSON: {"arcs":[{"id":"ch-1","name":"...","timeframe":"Prologue–Ch. 4","summary":"${summaryLen}","allegianceNotes":"1-2 blunt sentences explicitly naming betrayals, who stayed loyal / did NOT betray, deaths, or reveals (or empty string)","keyMoments":["specific scene 1","specific scene 2","specific scene 3","specific scene 4"],"standoutCharacters":["Name 1","Name 2"]}]}`
   const { data, model } = await callMobileGeminiJson<unknown>(
     prompt,
     ['gemini-3.1-flash-lite', 'gemini-3.5-flash-lite', 'gemini-helium'],
@@ -422,7 +429,7 @@ export async function getArcDeepRecap(params: {
   }
 
   const anchor = `"${params.title}"${params.author ? ` by ${params.author}` : ''}${params.publishYear ? ` (${params.publishYear})` : ''}`
-  const prompt = `Use Google Search to verify this exact section in THIS SINGLE BOOK ONLY: "${params.arcName}"${params.timeframe ? ` (${params.timeframe})` : ''} of ${anchor}. NEVER include events or characters from sequels, prequels, or other books in the series. ${params.includeSpoilers !== false ? 'Include concrete spoilers, twists, fights, and consequences.' : 'Stay spoiler-safe to this section only.'} Return strict JSON: {"recap":"6-8 concrete sentences giving a full readable synopsis","sceneBullets":["scene 1","scene 2","scene 3","scene 4","scene 5","scene 6"]}`
+  const prompt = `Use Google Search to verify this exact section in THIS SINGLE BOOK ONLY: "${params.arcName}"${params.timeframe ? ` (${params.timeframe})` : ''} of ${anchor}. NEVER include events or characters from sequels, prequels, or other books in the series. ${params.includeSpoilers !== false ? 'NO-TEASER RULE: The reader already finished this book. Explicitly name WHO betrays WHOM (and why), WHO stays loyal or is misled without betraying, WHO dies and WHO kills them, and every concrete twist plainly — never speak in riddles.' : 'Stay spoiler-safe to this section only.'} Return strict JSON: {"recap":"6-8 concrete sentences giving a full readable synopsis","sceneBullets":["scene 1","scene 2","scene 3","scene 4","scene 5","scene 6"]}`
   const { data, model } = await callMobileGeminiJson<BookArcDeepRecap>(
     prompt,
     ['gemini-3.1-flash-lite', 'gemini-3.5-flash-lite', 'gemini-helium'],
