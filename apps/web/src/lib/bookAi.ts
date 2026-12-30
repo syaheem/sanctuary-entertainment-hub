@@ -273,6 +273,51 @@ export async function generateBookQuiz(params: {
   return { ...data, model }
 }
 
+function normalizeArcsResponse(raw: unknown): BookArcItem[] | null {
+  let list: unknown[] | null = null
+  if (Array.isArray(raw)) {
+    list = raw
+  } else if (raw && typeof raw === 'object') {
+    const obj = raw as Record<string, unknown>
+    for (const key of ['arcs', 'chapters', 'sections', 'breakdown', 'storyArcs', 'items']) {
+      if (Array.isArray(obj[key])) {
+        list = obj[key] as unknown[]
+        break
+      }
+    }
+  }
+  if (!list || list.length === 0) return null
+  const out = list
+    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+    .map((item, idx) => ({
+      id: typeof item.id === 'string' && item.id.trim() ? item.id.trim() : `ch-${idx + 1}`,
+      name:
+        typeof item.name === 'string' && item.name.trim()
+          ? item.name.trim()
+          : String(item.title ?? `Section ${idx + 1}`),
+      timeframe:
+        typeof item.timeframe === 'string' && item.timeframe.trim()
+          ? item.timeframe.trim()
+          : String(item.chapters ?? item.range ?? `Part ${idx + 1}`),
+      summary:
+        typeof item.summary === 'string'
+          ? item.summary.trim()
+          : String(item.synopsis ?? item.description ?? ''),
+      keyMoments: Array.isArray(item.keyMoments)
+        ? item.keyMoments.map(String).filter(Boolean)
+        : Array.isArray(item.key_moments)
+          ? item.key_moments.map(String).filter(Boolean)
+          : undefined,
+      standoutCharacters: Array.isArray(item.standoutCharacters)
+        ? item.standoutCharacters.map(String).filter(Boolean)
+        : Array.isArray(item.characters)
+          ? item.characters.map(String).filter(Boolean)
+          : undefined,
+    }))
+    .filter((a) => a.name && a.summary)
+  return out.length > 0 ? out : null
+}
+
 export async function discoverBookArcs(params: {
   title: string
   author?: string
@@ -292,11 +337,16 @@ export async function discoverBookArcs(params: {
     })
     const ct = res.headers.get('content-type') || ''
     if (ct.includes('application/json')) {
-      const data = (await res.json()) as BookArcsResponse & { error?: string }
-      if (!res.ok || !Array.isArray(data.arcs)) {
-        throw new Error(data.error || `Arc discovery failed (HTTP ${res.status})`)
+      const data = (await res.json()) as Record<string, unknown>
+      const normalized = normalizeArcsResponse(data)
+      if (!res.ok || !normalized) {
+        const errMsg = typeof data?.error === 'string' ? data.error : `Arc discovery failed (HTTP ${res.status})`
+        throw new Error(errMsg)
       }
-      return data
+      return {
+        arcs: normalized,
+        model: typeof data.model === 'string' ? data.model : undefined,
+      }
     }
   } catch (err) {
     if (err instanceof Error && !/Failed to fetch|NetworkError|Unexpected token/i.test(err.message)) {
@@ -329,12 +379,16 @@ export async function discoverBookArcs(params: {
 Break it down into ${countText}. ${spoilerText}
 STRICT SINGLE-BOOK BOUNDARY: Include ONLY events, characters, POVs, and twists from "${params.title}" itself — NEVER include sequels, prequels, later books in the series, or other books sharing a similar title. Stop at the exact ending of "${params.title}".
 Never use vague filler. Return strict JSON: {"arcs":[{"id":"ch-1","name":"...","timeframe":"Prologue–Ch. 4","summary":"${summaryLen}","keyMoments":["specific scene 1","specific scene 2","specific scene 3","specific scene 4"],"standoutCharacters":["Name 1","Name 2"]}]}`
-  const { data, model } = await callMobileGeminiJson<BookArcsResponse>(
+  const { data, model } = await callMobileGeminiJson<unknown>(
     prompt,
     ['gemini-3.1-flash-lite', 'gemini-3.5-flash-lite', 'gemini-helium'],
     true,
   )
-  return { ...data, model }
+  const normalized = normalizeArcsResponse(data)
+  if (!normalized) {
+    throw new Error('AI returned an unexpected format with no chapter synopses. Please try again.')
+  }
+  return { arcs: normalized, model }
 }
 
 export async function getArcDeepRecap(params: {

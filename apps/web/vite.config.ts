@@ -899,34 +899,34 @@ function sanctuaryFeedsPlugin(): Plugin {
           // Use fast generateContent + thinkingBudget: 0 directly for search-grounded JSON
           // so large chapter breakdowns finish in ~9-14s instead of hanging on deep thinking.
           if (options?.useSearch) {
-            try {
-              const resp = await ai.models.generateContent({
-                model,
-                contents: prompt,
-                config: {
-                  responseMimeType: 'application/json',
-                  tools: [{ googleSearch: {} }],
-                  thinkingConfig: { thinkingBudget: 0 },
-                },
-              })
-              const txt = extractInteractionText(resp)
-              if (txt) return { data: parseLooseJson<T>(txt), model }
-            } catch (err) {
-              lastErr = err
-              // Retry without thinkingConfig for models that don't support thinkingBudget
+            const attempts: Record<string, unknown>[] = [
+              {
+                responseMimeType: 'application/json',
+                responseSchema: schema,
+                tools: [{ googleSearch: {} }],
+                thinkingConfig: { thinkingBudget: 0 },
+              },
+              {
+                responseMimeType: 'application/json',
+                responseSchema: schema,
+                tools: [{ googleSearch: {} }],
+              },
+              {
+                responseMimeType: 'application/json',
+                tools: [{ googleSearch: {} }],
+              },
+            ]
+            for (const cfg of attempts) {
               try {
-                const resp2 = await ai.models.generateContent({
+                const resp = await ai.models.generateContent({
                   model,
                   contents: prompt,
-                  config: {
-                    responseMimeType: 'application/json',
-                    tools: [{ googleSearch: {} }],
-                  },
+                  config: cfg as never,
                 })
-                const txt2 = extractInteractionText(resp2)
-                if (txt2) return { data: parseLooseJson<T>(txt2), model }
-              } catch (innerErr) {
-                lastErr = innerErr
+                const txt = extractInteractionText(resp)
+                if (txt) return { data: parseLooseJson<T>(txt), model }
+              } catch (err) {
+                lastErr = err
               }
             }
             continue
@@ -1194,24 +1194,20 @@ For each item return:
 - timeframe: exact chapter range if verifiable (e.g. "Prologue–Ch. 4", "Ch. 5–8")
 - summary: ${summaryLength}
 - keyMoments: ${momentCount} naming exact scenes, decisions, twists, or revelations
-- standoutCharacters: 2 to 5 real characters featured in these exact chapters`
+- standoutCharacters: 2 to 5 real characters featured in these exact chapters
 
-            const { data, model } = await callGeminiJson<{
-              arcs: {
-                id: string
-                name: string
-                timeframe: string
-                summary: string
-                keyMoments: string[]
-                standoutCharacters: string[]
-              }[]
-            }>(
+Return ONLY a JSON object with this exact top-level key: {"arcs":[{"id":"ch-1","name":"...","timeframe":"...","summary":"...","keyMoments":["..."],"standoutCharacters":["..."]}]}.`
+
+            const minItemsCount =
+              detailLevel === 'deep_chapters' ? 20 : detailLevel === 'chapters' ? 12 : 8
+            const { data, model } = await callGeminiJson<unknown>(
               prompt,
               {
                 type: 'object',
                 properties: {
                   arcs: {
                     type: 'array',
+                    minItems: minItemsCount,
                     items: {
                       type: 'object',
                       properties: {
@@ -1232,9 +1228,57 @@ For each item return:
               { useSearch: true },
             )
 
+            const extractArcsArray = (raw: unknown): Record<string, unknown>[] => {
+              if (Array.isArray(raw)) return raw as Record<string, unknown>[]
+              if (raw && typeof raw === 'object') {
+                const obj = raw as Record<string, unknown>
+                for (const key of ['arcs', 'chapters', 'sections', 'breakdown', 'storyArcs', 'items']) {
+                  if (Array.isArray(obj[key])) return obj[key] as Record<string, unknown>[]
+                }
+              }
+              return []
+            }
+
+            const rawArcs = extractArcsArray(data)
+            const normalizedArcs = rawArcs
+              .map((item, idx) => ({
+                id: typeof item.id === 'string' && item.id.trim() ? item.id.trim() : `ch-${idx + 1}`,
+                name: typeof item.name === 'string' ? item.name.trim() : String(item.title ?? `Section ${idx + 1}`),
+                timeframe:
+                  typeof item.timeframe === 'string'
+                    ? item.timeframe.trim()
+                    : String(item.chapters ?? item.range ?? `Part ${idx + 1}`),
+                summary:
+                  typeof item.summary === 'string'
+                    ? item.summary.trim()
+                    : String(item.synopsis ?? item.description ?? ''),
+                keyMoments: Array.isArray(item.keyMoments)
+                  ? item.keyMoments.map(String).filter(Boolean)
+                  : Array.isArray(item.key_moments)
+                    ? item.key_moments.map(String).filter(Boolean)
+                    : [],
+                standoutCharacters: Array.isArray(item.standoutCharacters)
+                  ? item.standoutCharacters.map(String).filter(Boolean)
+                  : Array.isArray(item.characters)
+                    ? item.characters.map(String).filter(Boolean)
+                    : [],
+              }))
+              .filter((a) => a.name && a.summary)
+
+            if (normalizedArcs.length === 0) {
+              res.statusCode = 502
+              res.setHeader('Content-Type', 'application/json')
+              res.end(
+                JSON.stringify({
+                  error: 'AI returned an unexpected format with no chapter synopses. Please click Regenerate Breakdown again.',
+                }),
+              )
+              return
+            }
+
             res.statusCode = 200
             res.setHeader('Content-Type', 'application/json')
-            res.end(JSON.stringify({ ...data, model }))
+            res.end(JSON.stringify({ arcs: normalizedArcs, model }))
             return
           }
 
@@ -1256,14 +1300,9 @@ STRICT SINGLE-BOOK BOUNDARY:
 - Include ONLY events and characters from "${title}"${author ? ` by ${author}` : ''} itself. NEVER pull scenes, POVs, or twists from sequels, prequels, or other books in the series.
 ${includeSpoilers ? 'The reader has already finished this book — include concrete spoilers, twists, dialogue beats, fights, and consequences so they vividly recall this section.' : 'Stay spoiler-safe for events within this section only; do not spoil later sections.'}
 
-Avoid vague generic phrasing. Return JSON with:
-- recap: 1 rich, readable synopsis paragraph (6 to 8 concrete sentences) explaining everything that happens in order and why it matters
-- sceneBullets: 6 to 8 chronological scene-by-scene bullet points (naming real characters, places, and verified events)`
+Avoid vague generic phrasing. Return ONLY a JSON object with this exact shape: {"recap":"6 to 8 concrete sentences","sceneBullets":["scene 1","scene 2","scene 3","scene 4","scene 5","scene 6"]}`
 
-            const { data, model } = await callGeminiJson<{
-              recap: string
-              sceneBullets: string[]
-            }>(
+            const { data, model } = await callGeminiJson<Record<string, unknown>>(
               prompt,
               {
                 type: 'object',
@@ -1277,9 +1316,28 @@ Avoid vague generic phrasing. Return JSON with:
               { useSearch: true },
             )
 
+            const recapText =
+              typeof data?.recap === 'string' && data.recap.trim()
+                ? data.recap.trim()
+                : typeof data?.summary === 'string'
+                  ? data.summary.trim()
+                  : ''
+            const bullets = Array.isArray(data?.sceneBullets)
+              ? data.sceneBullets.map(String).filter(Boolean)
+              : Array.isArray(data?.bullets)
+                ? data.bullets.map(String).filter(Boolean)
+                : []
+
+            if (!recapText) {
+              res.statusCode = 502
+              res.setHeader('Content-Type', 'application/json')
+              res.end(JSON.stringify({ error: 'Deep recap returned an empty response. Please try again.' }))
+              return
+            }
+
             res.statusCode = 200
             res.setHeader('Content-Type', 'application/json')
-            res.end(JSON.stringify({ ...data, model }))
+            res.end(JSON.stringify({ recap: recapText, sceneBullets: bullets, model }))
             return
           }
 
