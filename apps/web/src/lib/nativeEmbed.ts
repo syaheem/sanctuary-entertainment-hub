@@ -1,3 +1,4 @@
+import { Capacitor, registerPlugin } from '@capacitor/core'
 import { invoke } from '@tauri-apps/api/core'
 
 export interface EmbedRect {
@@ -7,8 +8,82 @@ export interface EmbedRect {
   height: number
 }
 
+export interface NativeYouTubeMeta {
+  videoId: string
+  title: string
+  author: string
+  category: string
+  lengthSeconds: number
+  description: string
+  tags?: string[]
+}
+
+export interface AndroidGatekeeperStatus {
+  serviceActive: boolean
+  enabled: boolean
+  vaultLocked: boolean
+  blockedPackages: string[]
+}
+
+interface SanctuaryEmbedPluginInterface {
+  mountSite(options: {
+    url: string
+    x: number
+    y: number
+    width: number
+    height: number
+    allowAnyHttps?: boolean
+  }): Promise<void>
+  resizeSite(options: { x: number; y: number; width: number; height: number }): Promise<void>
+  unmountSite(): Promise<void>
+  getSiteUrl(): Promise<{ url: string | null; title?: string }>
+  fetchYouTubeInfo(options: { videoId: string }): Promise<NativeYouTubeMeta>
+  httpFetchText(options: { url: string }): Promise<{ status: number; text: string }>
+  lanSyncRequest(options: {
+    url: string
+    method?: 'GET' | 'POST'
+    body?: string
+  }): Promise<{ ok: boolean; status: number; text: string }>
+  getGatekeeperStatus(): Promise<AndroidGatekeeperStatus>
+  setGatekeeperConfig(options: {
+    enabled?: boolean
+    blockedPackages?: string[]
+    vaultLocked?: boolean
+  }): Promise<AndroidGatekeeperStatus>
+  openAccessibilitySettings(): Promise<void>
+}
+
+const SanctuaryEmbed = registerPlugin<SanctuaryEmbedPluginInterface>('SanctuaryEmbed')
+
 export function isTauriDesktop(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
+}
+
+export function isCapacitorAndroid(): boolean {
+  try {
+    return Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android'
+  } catch {
+    return false
+  }
+}
+
+export function isNativeEmbedSupported(): boolean {
+  return isTauriDesktop() || isCapacitorAndroid()
+}
+
+function normalizeUrlForMobile(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl)
+    const host = parsed.hostname.toLowerCase()
+    if (host === 'www.youtube.com' || host === 'youtube.com') {
+      parsed.hostname = 'm.youtube.com'
+      return parsed.toString()
+    }
+    // Keep www.tiktok.com intact — Android plugin uses desktop UA so TikTok serves the live playable web feed
+  } catch {
+    // keep raw
+  }
+  return rawUrl
 }
 
 export async function mountNativeEmbeddedSite(
@@ -16,37 +91,118 @@ export async function mountNativeEmbeddedSite(
   rect: EmbedRect,
   options?: { allowAnyHttps?: boolean },
 ): Promise<void> {
-  if (!isTauriDesktop()) return
-  await invoke('mount_embedded_site', {
-    url,
-    x: rect.x,
-    y: rect.y,
-    width: rect.width,
-    height: rect.height,
-    allowAnyHttps: Boolean(options?.allowAnyHttps),
-  })
+  if (isTauriDesktop()) {
+    await invoke('mount_embedded_site', {
+      url,
+      x: rect.x,
+      y: rect.y,
+      width: rect.width,
+      height: rect.height,
+      allowAnyHttps: Boolean(options?.allowAnyHttps),
+    })
+    return
+  }
+  if (isCapacitorAndroid()) {
+    await SanctuaryEmbed.mountSite({
+      url: normalizeUrlForMobile(url),
+      x: rect.x,
+      y: rect.y,
+      width: rect.width,
+      height: rect.height,
+      allowAnyHttps: Boolean(options?.allowAnyHttps),
+    })
+  }
 }
 
 export async function resizeNativeEmbeddedSite(rect: EmbedRect): Promise<void> {
-  if (!isTauriDesktop()) return
-  await invoke('resize_embedded_site', {
-    x: rect.x,
-    y: rect.y,
-    width: rect.width,
-    height: rect.height,
-  })
+  if (isTauriDesktop()) {
+    await invoke('resize_embedded_site', {
+      x: rect.x,
+      y: rect.y,
+      width: rect.width,
+      height: rect.height,
+    })
+    return
+  }
+  if (isCapacitorAndroid()) {
+    await SanctuaryEmbed.resizeSite({
+      x: rect.x,
+      y: rect.y,
+      width: rect.width,
+      height: rect.height,
+    })
+  }
 }
 
 export async function unmountNativeEmbeddedSite(): Promise<void> {
-  if (!isTauriDesktop()) return
-  await invoke('unmount_embedded_site')
+  if (isTauriDesktop()) {
+    await invoke('unmount_embedded_site')
+    return
+  }
+  if (isCapacitorAndroid()) {
+    await SanctuaryEmbed.unmountSite()
+  }
 }
 
 export async function getNativeEmbeddedSiteUrl(): Promise<string | null> {
-  if (!isTauriDesktop()) return null
+  if (isTauriDesktop()) {
+    try {
+      return await invoke<string | null>('get_embedded_site_url')
+    } catch {
+      return null
+    }
+  }
+  if (isCapacitorAndroid()) {
+    try {
+      const res = await SanctuaryEmbed.getSiteUrl()
+      return res?.url ?? null
+    } catch {
+      return null
+    }
+  }
+  return null
+}
+
+export async function fetchNativeYouTubeInfo(videoId: string): Promise<NativeYouTubeMeta> {
+  return SanctuaryEmbed.fetchYouTubeInfo({ videoId })
+}
+
+export async function nativeFetchText(url: string): Promise<string> {
+  const res = await SanctuaryEmbed.httpFetchText({ url })
+  return res.text
+}
+
+export async function nativeLanSyncRequest(options: {
+  url: string
+  method: 'GET' | 'POST'
+  body?: string
+}): Promise<{ ok: boolean; status: number; text: string }> {
+  return SanctuaryEmbed.lanSyncRequest(options)
+}
+
+export async function getAndroidGatekeeperStatus(): Promise<AndroidGatekeeperStatus | null> {
+  if (!isCapacitorAndroid()) return null
   try {
-    return await invoke<string | null>('get_embedded_site_url')
+    return await SanctuaryEmbed.getGatekeeperStatus()
   } catch {
     return null
   }
+}
+
+export async function setAndroidGatekeeperConfig(patch: {
+  enabled?: boolean
+  blockedPackages?: string[]
+  vaultLocked?: boolean
+}): Promise<AndroidGatekeeperStatus | null> {
+  if (!isCapacitorAndroid()) return null
+  try {
+    return await SanctuaryEmbed.setGatekeeperConfig(patch)
+  } catch {
+    return null
+  }
+}
+
+export async function openAndroidAccessibilitySettings(): Promise<void> {
+  if (!isCapacitorAndroid()) return
+  await SanctuaryEmbed.openAccessibilitySettings()
 }

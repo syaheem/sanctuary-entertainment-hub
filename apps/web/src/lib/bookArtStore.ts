@@ -4,13 +4,22 @@ const DB_VERSION = 1
 
 export type BookArtKind = 'image' | 'video'
 
-interface StoredBookArtRecord {
+export interface StoredBookArtRecord {
   bookId: string
   kind: BookArtKind
   fileName: string
   mimeType: string
   blob: Blob
   updatedAt: string
+}
+
+export interface BookArtMeta {
+  bookId: string
+  kind: BookArtKind
+  fileName: string
+  mimeType: string
+  updatedAt: string
+  size: number
 }
 
 export interface LoadedBookArt {
@@ -34,6 +43,32 @@ function openArtDb(): Promise<IDBDatabase> {
   })
 }
 
+export async function saveBookArtFromBlob(
+  bookId: string,
+  blob: Blob,
+  meta: { kind: BookArtKind; fileName: string; mimeType: string; updatedAt?: string },
+): Promise<void> {
+  const db = await openArtDb()
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readwrite')
+      const record: StoredBookArtRecord = {
+        bookId,
+        kind: meta.kind,
+        fileName: meta.fileName,
+        mimeType: meta.mimeType,
+        blob,
+        updatedAt: meta.updatedAt || new Date().toISOString(),
+      }
+      tx.objectStore(STORE_NAME).put(record)
+      tx.oncomplete = () => resolve()
+      tx.onerror = () => reject(tx.error ?? new Error('Failed to save book art'))
+    })
+  } finally {
+    db.close()
+  }
+}
+
 export async function saveBookArt(
   bookId: string,
   file: File,
@@ -42,52 +77,38 @@ export async function saveBookArt(
     file.type.startsWith('video/') || /\.(mp4|webm|mov)$/i.test(file.name)
   const kind: BookArtKind = isVideo ? 'video' : 'image'
   const mimeType = file.type || (isVideo ? 'video/mp4' : 'image/png')
+  const updatedAt = new Date().toISOString()
 
-  const db = await openArtDb()
-  try {
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(STORE_NAME, 'readwrite')
-      const store = tx.objectStore(STORE_NAME)
-      const record: StoredBookArtRecord = {
-        bookId,
-        kind,
-        fileName: file.name,
-        mimeType,
-        blob: file,
-        updatedAt: new Date().toISOString(),
-      }
-      store.put(record)
-      tx.oncomplete = () => resolve()
-      tx.onerror = () => reject(tx.error ?? new Error('Failed to save book art'))
-    })
-  } finally {
-    db.close()
-  }
+  await saveBookArtFromBlob(bookId, file, { kind, fileName: file.name, mimeType, updatedAt })
 
   return { kind, fileName: file.name, mimeType }
 }
 
-export async function getBookArt(bookId: string): Promise<LoadedBookArt | null> {
+export async function getBookArtRecord(bookId: string): Promise<StoredBookArtRecord | null> {
   if (typeof indexedDB === 'undefined') return null
   const db = await openArtDb()
   try {
     const record = await new Promise<StoredBookArtRecord | undefined>((resolve, reject) => {
       const tx = db.transaction(STORE_NAME, 'readonly')
-      const store = tx.objectStore(STORE_NAME)
-      const req = store.get(bookId)
+      const req = tx.objectStore(STORE_NAME).get(bookId)
       req.onsuccess = () => resolve(req.result as StoredBookArtRecord | undefined)
       req.onerror = () => reject(req.error ?? new Error('Failed to load book art'))
     })
-    if (!record || !record.blob) return null
-    const url = URL.createObjectURL(record.blob)
-    return {
-      kind: record.kind,
-      url,
-      fileName: record.fileName,
-      revoke: () => URL.revokeObjectURL(url),
-    }
+    return record && record.blob ? record : null
   } finally {
     db.close()
+  }
+}
+
+export async function getBookArt(bookId: string): Promise<LoadedBookArt | null> {
+  const record = await getBookArtRecord(bookId)
+  if (!record) return null
+  const url = URL.createObjectURL(record.blob)
+  return {
+    kind: record.kind,
+    url,
+    fileName: record.fileName,
+    revoke: () => URL.revokeObjectURL(url),
   }
 }
 
@@ -117,6 +138,31 @@ export async function listBookArtIds(): Promise<string[]> {
       req.onerror = () => reject(req.error ?? new Error('Failed to list book art IDs'))
     })
     return keys.map(String)
+  } finally {
+    db.close()
+  }
+}
+
+export async function listBookArtMeta(): Promise<BookArtMeta[]> {
+  if (typeof indexedDB === 'undefined') return []
+  const db = await openArtDb()
+  try {
+    const all = await new Promise<StoredBookArtRecord[]>((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readonly')
+      const req = tx.objectStore(STORE_NAME).getAll()
+      req.onsuccess = () => resolve((req.result as StoredBookArtRecord[]) || [])
+      req.onerror = () => reject(req.error ?? new Error('Failed to list book art metadata'))
+    })
+    return all
+      .filter((r) => r && r.bookId && r.blob)
+      .map((r) => ({
+        bookId: r.bookId,
+        kind: r.kind,
+        fileName: r.fileName,
+        mimeType: r.mimeType,
+        updatedAt: r.updatedAt || '',
+        size: r.blob.size,
+      }))
   } finally {
     db.close()
   }

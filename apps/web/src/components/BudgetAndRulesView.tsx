@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import {
   Clock,
   Cloud,
@@ -32,6 +32,13 @@ import {
   getActiveTaperInfo,
 } from '../lib/budgetEngine'
 import { getSavedMobileGeminiKey, saveMobileGeminiKey } from '../lib/bookAi'
+import {
+  getAndroidGatekeeperStatus,
+  isCapacitorAndroid,
+  openAndroidAccessibilitySettings,
+  setAndroidGatekeeperConfig,
+  type AndroidGatekeeperStatus,
+} from '../lib/nativeEmbed'
 
 interface BudgetAndRulesViewProps {
   config: BudgetConfig
@@ -44,6 +51,8 @@ interface BudgetAndRulesViewProps {
   supabaseConfigured: boolean
   userEmail: string | null
   onGoogleSignIn: () => void
+  onEmailSignIn?: (email: string, password: string) => Promise<string | null>
+  onEmailSignUp?: (email: string, password: string) => Promise<{ error?: string; message?: string }>
   onSignOut: () => void
   onRequestRuleChange: (
     field: PendingRuleChange['field'],
@@ -58,6 +67,10 @@ interface BudgetAndRulesViewProps {
   onSaveSyncSettings: (settings: SyncSettings) => void
   onSimulateDrain: (tier: DopamineTier, minutes: number) => void
   onResetTodayDev: () => void
+  pcSyncUrl?: string
+  pcSyncStatus?: 'synced' | 'offline' | 'syncing'
+  onSavePcSyncUrl?: (url: string) => void
+  onSyncWithPcNow?: () => void
 }
 
 export function BudgetAndRulesView({
@@ -71,6 +84,8 @@ export function BudgetAndRulesView({
   supabaseConfigured,
   userEmail,
   onGoogleSignIn,
+  onEmailSignIn,
+  onEmailSignUp,
   onSignOut,
   onRequestRuleChange,
   onCancelPendingChange,
@@ -81,6 +96,10 @@ export function BudgetAndRulesView({
   onSaveSyncSettings,
   onSimulateDrain,
   onResetTodayDev,
+  pcSyncUrl = 'http://192.168.100.100:5173',
+  pcSyncStatus = 'offline',
+  onSavePcSyncUrl,
+  onSyncWithPcNow,
 }: BudgetAndRulesViewProps) {
   const taper = getActiveTaperInfo(config)
 
@@ -89,6 +108,52 @@ export function BudgetAndRulesView({
   const [redMultDraft, setRedMultDraft] = useState(String(config.tierMultipliers.red))
   const [mobileGeminiKey, setMobileGeminiKey] = useState(() => getSavedMobileGeminiKey())
   const [mobileKeySaved, setMobileKeySaved] = useState(false)
+  const [authMode, setAuthMode] = useState<'signin' | 'signup'>('signin')
+  const [emailInput, setEmailInput] = useState('')
+  const [passwordInput, setPasswordInput] = useState('')
+  const [authBusy, setAuthBusy] = useState(false)
+  const [authError, setAuthError] = useState<string | null>(null)
+  const [authMessage, setAuthMessage] = useState<string | null>(null)
+  const [pcUrlDraft, setPcUrlDraft] = useState(pcSyncUrl)
+  useEffect(() => {
+    setPcUrlDraft(pcSyncUrl)
+  }, [pcSyncUrl])
+  const onAndroidApk = isCapacitorAndroid()
+  const [gatekeeper, setGatekeeper] = useState<AndroidGatekeeperStatus>({
+    serviceActive: false,
+    enabled: true,
+    vaultLocked: false,
+    blockedPackages: [
+      'com.google.android.youtube',
+      'com.zhiliaoapp.musically',
+      'com.ss.android.ugc.trill',
+    ],
+  })
+
+  useEffect(() => {
+    if (!onAndroidApk) return
+    const refresh = () => {
+      void getAndroidGatekeeperStatus().then((st) => {
+        if (st) setGatekeeper(st)
+      })
+    }
+    refresh()
+    const onVis = () => {
+      if (document.visibilityState === 'visible') refresh()
+    }
+    document.addEventListener('visibilitychange', onVis)
+    return () => document.removeEventListener('visibilitychange', onVis)
+  }, [onAndroidApk])
+
+  const toggleGatekeeperPkg = async (pkgs: string[]) => {
+    const hasAll = pkgs.every((p) => gatekeeper.blockedPackages.includes(p))
+    const next = hasAll
+      ? gatekeeper.blockedPackages.filter((p) => !pkgs.includes(p))
+      : Array.from(new Set([...gatekeeper.blockedPackages, ...pkgs]))
+    setGatekeeper((prev) => ({ ...prev, blockedPackages: next }))
+    const updated = await setAndroidGatekeeperConfig({ blockedPackages: next })
+    if (updated) setGatekeeper(updated)
+  }
 
   const [rulePlatform, setRulePlatform] = useState<EnforcementPlatform>('both')
   const [ruleType, setRuleType] = useState<EnforcementMatchType>('domain')
@@ -553,6 +618,118 @@ export function BudgetAndRulesView({
           </div>
         </div>
 
+        {/* Email + Password Auth (works natively inside Android APK — avoids bad_oauth_state!) */}
+        {supabaseConfigured && !userEmail && (onEmailSignIn || onEmailSignUp) && (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault()
+              if (!emailInput.trim() || passwordInput.length < 6) {
+                setAuthError('Enter a valid email and password (at least 6 characters).')
+                return
+              }
+              setAuthBusy(true)
+              setAuthError(null)
+              setAuthMessage(null)
+              void (async () => {
+                try {
+                  if (authMode === 'signin' && onEmailSignIn) {
+                    const err = await onEmailSignIn(emailInput, passwordInput)
+                    if (err) setAuthError(err)
+                  } else if (authMode === 'signup' && onEmailSignUp) {
+                    const res = await onEmailSignUp(emailInput, passwordInput)
+                    if (res.error) setAuthError(res.error)
+                    if (res.message) setAuthMessage(res.message)
+                  }
+                } finally {
+                  setAuthBusy(false)
+                }
+              })()
+            }}
+            className="mt-4 rounded-2xl border border-emerald-400/20 bg-black/45 p-4"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <p className="text-xs font-semibold text-emerald-200">
+                  Email &amp; Password Sign-In (Best for Android APK)
+                </p>
+                <p className="text-[11px] text-zinc-400">
+                  Syncs books, channels, news feeds &amp; daily timer over the internet even when your PC is off.
+                </p>
+              </div>
+              <div className="flex rounded-full border border-white/10 bg-black/50 p-0.5 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAuthMode('signin')
+                    setAuthError(null)
+                    setAuthMessage(null)
+                  }}
+                  className={`rounded-full px-3 py-1 font-semibold transition ${
+                    authMode === 'signin' ? 'bg-emerald-400/25 text-emerald-100' : 'text-zinc-400'
+                  }`}
+                >
+                  Sign In
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAuthMode('signup')
+                    setAuthError(null)
+                    setAuthMessage(null)
+                  }}
+                  className={`rounded-full px-3 py-1 font-semibold transition ${
+                    authMode === 'signup' ? 'bg-emerald-400/25 text-emerald-100' : 'text-zinc-400'
+                  }`}
+                >
+                  Create Account
+                </button>
+              </div>
+            </div>
+
+            <div className="mt-3 grid gap-2.5 sm:grid-cols-12">
+              <input
+                type="email"
+                required
+                value={emailInput}
+                onChange={(e) => setEmailInput(e.target.value)}
+                placeholder="you@example.com"
+                className="rounded-2xl border border-white/10 bg-black/55 px-3.5 py-2.5 text-xs text-white placeholder-zinc-500 sm:col-span-5"
+              />
+              <input
+                type="password"
+                required
+                minLength={6}
+                value={passwordInput}
+                onChange={(e) => setPasswordInput(e.target.value)}
+                placeholder="Password (min 6 chars)"
+                className="rounded-2xl border border-white/10 bg-black/55 px-3.5 py-2.5 text-xs text-white placeholder-zinc-500 sm:col-span-4"
+              />
+              <button
+                type="submit"
+                disabled={authBusy}
+                className="rounded-2xl bg-emerald-400 px-4 py-2.5 text-xs font-semibold text-black hover:bg-emerald-300 disabled:opacity-60 sm:col-span-3"
+              >
+                {authBusy
+                  ? 'Working...'
+                  : authMode === 'signin'
+                    ? 'Sign In'
+                    : 'Create Account'}
+              </button>
+            </div>
+
+            {authError && (
+              <p className="mt-2.5 rounded-xl border border-rose-400/30 bg-rose-500/10 px-3 py-1.5 text-[11px] text-rose-200">
+                {authError}
+              </p>
+            )}
+            {authMessage && (
+              <p className="mt-2.5 rounded-xl border border-emerald-400/30 bg-emerald-500/10 px-3 py-1.5 text-[11px] text-emerald-200">
+                {authMessage}
+              </p>
+            )}
+          </form>
+        )}
+
         <div className="mt-4 grid gap-3 sm:grid-cols-2">
           <input
             type="text"
@@ -608,6 +785,140 @@ export function BudgetAndRulesView({
               <span className="text-[11px] text-zinc-500">({dev.platform})</span>
             </div>
           ))}
+        </div>
+      </section>
+
+      {/* Live PC <-> Phone Wi-Fi Sync */}
+      <section className="glass-panel rounded-3xl p-6">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="font-display text-2xl font-medium text-white">
+                PC ↔ Phone Live Sync (Same Wi-Fi)
+              </h3>
+              <span
+                className={`rounded-full border px-2.5 py-0.5 text-[10px] font-semibold ${
+                  pcSyncStatus === 'synced'
+                    ? 'border-emerald-400/40 bg-emerald-500/15 text-emerald-200'
+                    : pcSyncStatus === 'syncing'
+                      ? 'border-amber-300/35 bg-amber-400/15 text-amber-100'
+                      : 'border-white/10 bg-black/40 text-zinc-400'
+                }`}
+              >
+                {onAndroidApk
+                  ? pcSyncStatus === 'synced'
+                    ? 'Synced with PC'
+                    : pcSyncStatus === 'syncing'
+                      ? 'Syncing...'
+                      : 'PC Offline'
+                  : 'Broadcasting on Wi-Fi'}
+              </span>
+            </div>
+            <p className="mt-1 max-w-2xl text-xs text-zinc-400">
+              {onAndroidApk
+                ? 'Automatically mirrors your PC books, covers, YouTube channels, news feeds, and daily budget timer over your local Wi-Fi.'
+                : `Keep Sanctuary open on your PC — your Android APK syncs automatically to ${pcSyncUrl}.`}
+            </p>
+          </div>
+          {onAndroidApk && onSyncWithPcNow && (
+            <button
+              type="button"
+              onClick={onSyncWithPcNow}
+              className="shrink-0 rounded-full bg-emerald-400 px-4 py-2 text-xs font-semibold text-black hover:bg-emerald-300"
+            >
+              Sync With PC Now
+            </button>
+          )}
+        </div>
+        {onAndroidApk ? (
+          <div className="mt-4 flex flex-col gap-2 sm:flex-row">
+            <input
+              type="text"
+              value={pcUrlDraft}
+              onChange={(e) => setPcUrlDraft(e.target.value)}
+              placeholder="http://192.168.100.100:5173"
+              className="flex-1 rounded-2xl border border-white/10 bg-black/50 px-3.5 py-2.5 text-xs text-white placeholder-zinc-500"
+            />
+            <button
+              type="button"
+              onClick={() => onSavePcSyncUrl?.(pcUrlDraft)}
+              className="shrink-0 rounded-2xl bg-emerald-400/20 px-5 py-2.5 text-xs font-semibold text-emerald-100 ring-1 ring-emerald-300/35 hover:bg-emerald-400/30"
+            >
+              Save &amp; Sync
+            </button>
+          </div>
+        ) : (
+          <div className="mt-3 rounded-2xl border border-emerald-400/20 bg-black/45 px-4 py-2.5 font-mono-num text-xs text-emerald-200">
+            PC Sync Address: {pcSyncUrl}
+          </div>
+        )}
+      </section>
+
+      {/* Android App Gatekeeper (Built into APK) */}
+      <section className="glass-panel rounded-3xl p-6">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="font-display text-2xl font-medium text-white">
+                Android App Gatekeeper
+              </h3>
+              <span
+                className={`rounded-full border px-2.5 py-0.5 text-[10px] font-semibold ${
+                  onAndroidApk && gatekeeper.serviceActive
+                    ? 'border-emerald-400/40 bg-emerald-500/15 text-emerald-200'
+                    : onAndroidApk
+                      ? 'border-amber-300/35 bg-amber-400/15 text-amber-100'
+                      : 'border-white/10 bg-black/40 text-zinc-400'
+                }`}
+              >
+                {onAndroidApk
+                  ? gatekeeper.serviceActive
+                    ? 'Active & Guarding'
+                    : 'Enable in 1 Tap'
+                  : 'Android APK Feature'}
+              </span>
+            </div>
+            <p className="mt-1 max-w-2xl text-xs text-zinc-400">
+              Anytime you tap the standalone YouTube or TikTok icon on your phone, Sanctuary intercepts it and redirects straight into the monitored Hub so your AI timer always runs. Never reads screen content or messages.
+            </p>
+          </div>
+          {onAndroidApk && (
+            <button
+              type="button"
+              onClick={() => void openAndroidAccessibilitySettings()}
+              className="shrink-0 rounded-full bg-emerald-400 px-4 py-2 text-xs font-semibold text-black hover:bg-emerald-300"
+            >
+              {gatekeeper.serviceActive ? 'Accessibility Settings' : 'Enable Gatekeeper'}
+            </button>
+          )}
+        </div>
+
+        <div className="mt-4 flex flex-wrap gap-2">
+          {(
+            [
+              ['YouTube App', ['com.google.android.youtube']],
+              ['TikTok App', ['com.zhiliaoapp.musically', 'com.ss.android.ugc.trill']],
+              ['Instagram App', ['com.instagram.android']],
+            ] as const
+          ).map(([label, pkgs]) => {
+            const active = pkgs.every((p) => gatekeeper.blockedPackages.includes(p))
+            return (
+              <button
+                key={label}
+                type="button"
+                disabled={!onAndroidApk}
+                onClick={() => void toggleGatekeeperPkg([...pkgs])}
+                className={`flex items-center gap-2 rounded-full border px-4 py-2 text-xs font-medium transition disabled:opacity-60 ${
+                  active
+                    ? 'border-emerald-400/40 bg-emerald-500/15 text-emerald-100'
+                    : 'border-white/10 bg-black/40 text-zinc-400 hover:text-white'
+                }`}
+              >
+                <Shield className="h-3.5 w-3.5" />
+                {label}: <strong>{active ? 'Redirect to Hub' : 'Allowed'}</strong>
+              </button>
+            )
+          })}
         </div>
       </section>
 

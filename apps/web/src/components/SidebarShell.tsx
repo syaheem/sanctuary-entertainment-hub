@@ -116,6 +116,8 @@ interface SidebarShellProps {
   googleConnectedEmail: string | null
   onOpenGoogleConnect: () => void
   onNavigateTab: (tab: NavTabId) => void
+  canGoBack?: boolean
+  onGoBack?: () => void
   onExitToSanctuaryOS: () => void
   onGoogleSignIn: () => void
   onSignOut: () => void
@@ -139,6 +141,8 @@ export function SidebarShell({
   googleConnectedEmail,
   onOpenGoogleConnect,
   onNavigateTab,
+  canGoBack = false,
+  onGoBack,
   onExitToSanctuaryOS,
   onGoogleSignIn,
   onSignOut,
@@ -490,14 +494,26 @@ export function SidebarShell({
         {/* Compact Mobile Header */}
         <header className="glass-panel sticky top-0 z-30 flex items-center justify-between gap-2 rounded-none border-x-0 border-t-0 border-b border-white/[0.08] px-3.5 py-2.5 lg:hidden">
           <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setDrawerOpen(true)}
-              aria-label="Open menu"
-              className="flex h-9 w-9 items-center justify-center rounded-xl border border-white/10 bg-black/45 text-zinc-200"
-            >
-              <Menu className="h-4.5 w-4.5" />
-            </button>
+            {canGoBack && onGoBack ? (
+              <button
+                type="button"
+                onClick={onGoBack}
+                aria-label="Go back"
+                className="flex h-9 items-center gap-1 rounded-xl border border-emerald-400/35 bg-emerald-500/15 px-2.5 text-xs font-semibold text-emerald-100"
+              >
+                <ArrowLeft className="h-4 w-4" />
+                <span>Back</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setDrawerOpen(true)}
+                aria-label="Open menu"
+                className="flex h-9 w-9 items-center justify-center rounded-xl border border-white/10 bg-black/45 text-zinc-200"
+              >
+                <Menu className="h-4.5 w-4.5" />
+              </button>
+            )}
             {isEmbedded && (
               <button
                 type="button"

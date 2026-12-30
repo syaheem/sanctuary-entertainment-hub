@@ -34,7 +34,7 @@ import type {
 import { isTierBlocked } from '../lib/budgetEngine'
 import {
   getNativeEmbeddedSiteUrl,
-  isTauriDesktop,
+  isNativeEmbedSupported,
   mountNativeEmbeddedSite,
   resizeNativeEmbeddedSite,
   unmountNativeEmbeddedSite,
@@ -166,7 +166,7 @@ export function OtherMediaShelf({
     (i) => i.category === 'watchlist' || i.category === 'game' || i.category === 'article',
   )
 
-  const nativeEnv = isTauriDesktop()
+  const nativeEnv = isNativeEmbedSupported()
   const embedStageRef = useRef<HTMLDivElement | null>(null)
   const popupRef = useRef<Window | null>(null)
 
@@ -351,7 +351,7 @@ export function OtherMediaShelf({
   // Unmount on tab exit
   useEffect(() => {
     return () => {
-      if (isTauriDesktop()) {
+      if (isNativeEmbedSupported()) {
         void unmountNativeEmbeddedSite()
       }
     }

@@ -34,6 +34,8 @@ interface BooksShelfProps {
   items: MediaItem[]
   activeSession: ActiveSession | null
   calmGrayscale: boolean
+  pcSyncStatus?: 'synced' | 'offline' | 'syncing'
+  onSyncFromPc?: () => void
   onAddItem: (item: Omit<MediaItem, 'id' | 'createdAt' | 'updatedAt'>) => void
   onUpdateItem: (id: string, patch: Partial<MediaItem>) => void
   onDeleteItem: (id: string) => void
@@ -62,6 +64,8 @@ export function BooksShelf({
   items,
   activeSession,
   calmGrayscale,
+  pcSyncStatus,
+  onSyncFromPc,
   onAddItem,
   onUpdateItem,
   onDeleteItem,
@@ -122,6 +126,11 @@ export function BooksShelf({
 
   useEffect(() => {
     void refreshArtIds()
+    const onArtUpdated = () => {
+      void refreshArtIds()
+    }
+    window.addEventListener('sanctuary-book-art-updated', onArtUpdated)
+    return () => window.removeEventListener('sanctuary-book-art-updated', onArtUpdated)
   }, [refreshArtIds])
 
   const filteredBooks =
@@ -825,9 +834,20 @@ export function BooksShelf({
               </h3>
               <p className="mt-1.5 max-w-md text-xs text-zinc-400">
                 {books.length === 0
-                  ? 'Search any book title or author above to pull its real cover online, add it to your shelf, and attach Google Flow AI backdrop art.'
+                  ? 'Search any book title or author above to pull its real cover online, add it to your shelf, and attach AI backdrop art.'
                   : 'Switch filter tabs or search online to add another book.'}
               </p>
+              {books.length === 0 && onSyncFromPc && (
+                <button
+                  type="button"
+                  onClick={onSyncFromPc}
+                  className="mt-5 rounded-full bg-emerald-400 px-5 py-2.5 text-xs font-semibold text-black hover:bg-emerald-300"
+                >
+                  {pcSyncStatus === 'syncing'
+                    ? 'Syncing Books From PC...'
+                    : 'Sync Books From My PC (Wi-Fi)'}
+                </button>
+              )}
             </div>
           ) : (
             <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4">

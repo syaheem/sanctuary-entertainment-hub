@@ -41,7 +41,7 @@ import {
 } from '../lib/youtube'
 import {
   getNativeEmbeddedSiteUrl,
-  isTauriDesktop,
+  isNativeEmbedSupported,
   mountNativeEmbeddedSite,
   resizeNativeEmbeddedSite,
   unmountNativeEmbeddedSite,
@@ -167,7 +167,7 @@ export function YouTubeShelf({
   const playerInstanceRef = useRef<{ destroy: () => void } | null>(null)
 
   // Live actual youtube.com Mini-App mode (runs natively inside Tauri WebView2!)
-  const nativeEnv = isTauriDesktop()
+  const nativeEnv = isNativeEmbedSupported()
   const embedStageRef = useRef<HTMLDivElement | null>(null)
   const popupRef = useRef<Window | null>(null)
   const [stageMode, setStageMode] = useState<'live_app' | 'curated'>('live_app')
@@ -234,7 +234,7 @@ export function YouTubeShelf({
 
   useEffect(() => {
     return () => {
-      if (isTauriDesktop()) {
+      if (isNativeEmbedSupported()) {
         void unmountNativeEmbeddedSite()
       }
       if (popupRef.current && !popupRef.current.closed) {

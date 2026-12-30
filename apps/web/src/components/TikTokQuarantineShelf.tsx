@@ -36,7 +36,7 @@ import {
 } from '../lib/budgetEngine'
 import { fetchVerticalShortsFeed, parseTikTokUrl } from '../lib/youtube'
 import {
-  isTauriDesktop,
+  isNativeEmbedSupported,
   mountNativeEmbeddedSite,
   resizeNativeEmbeddedSite,
   unmountNativeEmbeddedSite,
@@ -141,11 +141,11 @@ export function TikTokQuarantineShelf({
   const wheelLockRef = useRef<number>(0)
   const embedStageRef = useRef<HTMLDivElement | null>(null)
   const popupRef = useRef<Window | null>(null)
-  const nativeEnv = isTauriDesktop()
+  const nativeEnv = isNativeEmbedSupported()
 
   // Live Real TikTok Mini-App mode (default inside Tauri Desktop!)
   const [stageMode, setStageMode] = useState<'live_app' | 'curated'>(() =>
-    isTauriDesktop() ? 'live_app' : 'live_app',
+    isNativeEmbedSupported() ? 'live_app' : 'live_app',
   )
   const [liveTikTokUrl, setLiveTikTokUrl] = useState<string>('https://www.tiktok.com/foryou')
   const [liveAppWidth, setLiveAppWidth] = useState<'phone' | 'wide'>('wide')
@@ -312,7 +312,7 @@ export function TikTokQuarantineShelf({
 
   useEffect(() => {
     return () => {
-      if (isTauriDesktop()) {
+      if (isNativeEmbedSupported()) {
         void unmountNativeEmbeddedSite()
       }
       if (popupRef.current && !popupRef.current.closed) {

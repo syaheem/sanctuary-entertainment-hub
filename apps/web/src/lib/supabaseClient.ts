@@ -60,6 +60,31 @@ export async function signInWithGoogle(client: SupabaseClient): Promise<void> {
   if (error) throw error
 }
 
+export async function signInWithEmail(
+  client: SupabaseClient,
+  email: string,
+  password: string,
+): Promise<void> {
+  const { error } = await client.auth.signInWithPassword({
+    email: email.trim(),
+    password,
+  })
+  if (error) throw error
+}
+
+export async function signUpWithEmail(
+  client: SupabaseClient,
+  email: string,
+  password: string,
+): Promise<{ needsConfirmation: boolean }> {
+  const { data, error } = await client.auth.signUp({
+    email: email.trim(),
+    password,
+  })
+  if (error) throw error
+  return { needsConfirmation: !data.session }
+}
+
 export async function signOut(client: SupabaseClient): Promise<void> {
   const { error } = await client.auth.signOut()
   if (error) throw error

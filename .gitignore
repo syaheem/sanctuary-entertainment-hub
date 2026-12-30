@@ -17,3 +17,13 @@ supabase_password.txt
 .DS_Store
 Thumbs.db
 *.log
+
+# Android build artifacts
+apps/web/android/.gradle/
+apps/web/android/app/build/
+apps/web/android/build/
+*.apk
+
+# Local PC <-> Phone LAN sync cache
+apps/web/.sanctuary-sync-state.json
+apps/web/.sanctuary-book-arts/

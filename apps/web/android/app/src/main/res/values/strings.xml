@@ -1,0 +1,9 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Sanctuary Hub</string>
+    <string name="title_activity_main">Sanctuary Hub</string>
+    <string name="package_name">com.sanctuary.entertainmenthub</string>
+    <string name="custom_url_scheme">com.sanctuary.entertainmenthub</string>
+    <string name="gatekeeper_service_label">Sanctuary Gatekeeper</string>
+    <string name="gatekeeper_service_description">Redirects direct launches of YouTube and TikTok into Sanctuary Hub so your daily AI timer always stays active. Does not read screen content or messages.</string>
+</resources>

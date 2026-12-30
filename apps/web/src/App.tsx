@@ -29,10 +29,22 @@ import {
 } from './lib/syncStore'
 import {
   getSupabaseClient,
+  signInWithEmail,
   signInWithGoogle,
   signOut,
+  signUpWithEmail,
 } from './lib/supabaseClient'
 import { syncLauncherSummary } from './lib/launcherSummary'
+import { isCapacitorAndroid } from './lib/nativeEmbed'
+import {
+  fetchPcLanInfo,
+  getPcSyncUrl,
+  mergeHubStates,
+  pullStateFromPc,
+  pushStateToPc,
+  setPcSyncUrl,
+  syncBookArtsWithPc,
+} from './lib/lanSync'
 import {
   buildNewsFeedsFromTopics,
   type GoogleCurationBundle,
@@ -153,6 +165,13 @@ export default function App() {
     activeTab: null,
     recentTabs: [],
   })
+  const onAndroidApk = isCapacitorAndroid()
+  const [pcSyncUrl, setPcSyncUrlState] = useState<string>(() => getPcSyncUrl())
+  const [pcSyncStatus, setPcSyncStatus] = useState<'synced' | 'offline' | 'syncing'>('offline')
+  const [pcLanDisplayUrl, setPcLanDisplayUrl] = useState<string>('http://192.168.100.100:5173')
+  const lastRemotePushSigRef = useRef<string>('')
+  const applyingRemoteSyncRef = useRef<boolean>(false)
+  const tabHistoryRef = useRef<NavTabId[]>([])
 
   const stateRef = useRef(state)
   stateRef.current = state
@@ -301,6 +320,41 @@ export default function App() {
     }
   }, [supabaseClient, showToast])
 
+  const handleEmailSignIn = useCallback(
+    async (email: string, password: string): Promise<string | null> => {
+      if (!supabaseClient) {
+        return 'Supabase is not configured yet.'
+      }
+      try {
+        await signInWithEmail(supabaseClient, email, password)
+        showToast('Signed in! Syncing across PC & Phone via Supabase...')
+        return null
+      } catch (err) {
+        return err instanceof Error ? err.message : 'Email sign-in failed'
+      }
+    },
+    [supabaseClient, showToast],
+  )
+
+  const handleEmailSignUp = useCallback(
+    async (email: string, password: string): Promise<{ error?: string; message?: string }> => {
+      if (!supabaseClient) {
+        return { error: 'Supabase is not configured yet.' }
+      }
+      try {
+        const res = await signUpWithEmail(supabaseClient, email, password)
+        if (res.needsConfirmation) {
+          return { message: 'Account created! Check your email to confirm, then sign in.' }
+        }
+        showToast('Account created & signed in! Cloud sync is live.')
+        return { message: 'Account created & signed in!' }
+      } catch (err) {
+        return { error: err instanceof Error ? err.message : 'Sign-up failed' }
+      }
+    },
+    [supabaseClient, showToast],
+  )
+
   const handleSignOut = useCallback(async () => {
     if (!supabaseClient) return
     try {
@@ -394,6 +448,143 @@ export default function App() {
     }, 30_000)
     return () => clearInterval(id)
   }, [])
+
+  // Live PC <-> Phone Bidirectional Wi-Fi Sync
+  const runPcSyncOnce = useCallback(async (targetUrl?: string, showFeedback = false) => {
+    const urlToUse = (targetUrl ?? pcSyncUrl).trim().replace(/\/+$/, '')
+    if (!urlToUse) return
+    setPcSyncStatus('syncing')
+    try {
+      const remote = await pullStateFromPc(urlToUse)
+      const curr = stateRef.current
+      if (remote.state) {
+        const merged = mergeHubStates(curr, remote.state)
+        const prevSig = `${curr.mediaItems.length}:${curr.mediaItems.map((m) => m.id + m.updatedAt).join(',')}:${curr.ledger.weightedSpentSec}:${curr.config.updatedAt}`
+        const nextSig = `${merged.mediaItems.length}:${merged.mediaItems.map((m) => m.id + m.updatedAt).join(',')}:${merged.ledger.weightedSpentSec}:${merged.config.updatedAt}`
+        if (nextSig !== prevSig) {
+          applyingRemoteSyncRef.current = true
+          setState(merged)
+          window.setTimeout(() => {
+            applyingRemoteSyncRef.current = false
+          }, 500)
+        }
+        await pushStateToPc(urlToUse, merged)
+        lastRemotePushSigRef.current = nextSig
+      } else {
+        await pushStateToPc(urlToUse, curr)
+      }
+      const artChanged = await syncBookArtsWithPc(urlToUse)
+      if (artChanged > 0) {
+        window.dispatchEvent(new CustomEvent('sanctuary-book-art-updated'))
+      }
+      setPcSyncStatus('synced')
+      if (showFeedback) {
+        showToast(
+          artChanged > 0
+            ? `Synced books, budget & ${artChanged} AI book artwork(s) from your PC!`
+            : 'Synced books, feeds & budget with your PC!',
+        )
+      }
+    } catch {
+      setPcSyncStatus('offline')
+      if (showFeedback) {
+        showToast('Could not reach PC on Wi-Fi. Make sure Sanctuary is open on your PC.')
+      }
+    }
+  }, [pcSyncUrl, showToast])
+
+  // Discover PC LAN IP on desktop
+  useEffect(() => {
+    if (onAndroidApk) return
+    void fetchPcLanInfo().then((info) => {
+      if (info?.lanUrl) setPcLanDisplayUrl(info.lanUrl)
+    })
+  }, [onAndroidApk])
+
+  // PC side: keep /api/hub-state synced with local state & pull phone updates every 5s
+  useEffect(() => {
+    if (onAndroidApk) return
+    let cancelled = false
+    const syncLocalServer = async () => {
+      try {
+        const res = await fetch('/api/hub-state')
+        if (!res.ok || cancelled) return
+        const data = (await res.json()) as { state?: HubState | null }
+        const curr = stateRef.current
+        if (data.state) {
+          const merged = mergeHubStates(curr, data.state)
+          const currSig = `${curr.mediaItems.length}:${curr.mediaItems.map((m) => m.id + m.updatedAt).join(',')}:${curr.ledger.weightedSpentSec}:${curr.config.updatedAt}`
+          const mergedSig = `${merged.mediaItems.length}:${merged.mediaItems.map((m) => m.id + m.updatedAt).join(',')}:${merged.ledger.weightedSpentSec}:${merged.config.updatedAt}`
+          if (mergedSig !== currSig) {
+            applyingRemoteSyncRef.current = true
+            setState(merged)
+            window.setTimeout(() => {
+              applyingRemoteSyncRef.current = false
+            }, 500)
+          }
+          if (mergedSig !== lastRemotePushSigRef.current) {
+            await fetch('/api/hub-state', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ state: merged, updatedAt: new Date().toISOString() }),
+            })
+            lastRemotePushSigRef.current = mergedSig
+          }
+        } else {
+          await fetch('/api/hub-state', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ state: curr, updatedAt: new Date().toISOString() }),
+          })
+        }
+        const artChanged = await syncBookArtsWithPc('')
+        if (artChanged > 0) {
+          window.dispatchEvent(new CustomEvent('sanctuary-book-art-updated'))
+        }
+        setPcSyncStatus('synced')
+      } catch {
+        // Ignore on static GitHub Pages host
+      }
+    }
+    void syncLocalServer()
+    const id = setInterval(() => void syncLocalServer(), 5000)
+    return () => {
+      cancelled = true
+      clearInterval(id)
+    }
+  }, [onAndroidApk])
+
+  // Android side: pull/merge from PC on launch and every 6s
+  useEffect(() => {
+    if (!onAndroidApk) return
+    void runPcSyncOnce(pcSyncUrl, false)
+    const id = setInterval(() => void runPcSyncOnce(pcSyncUrl, false), 6000)
+    return () => clearInterval(id)
+  }, [onAndroidApk, pcSyncUrl, runPcSyncOnce])
+
+  // Debounced push whenever local state changes (PC -> /api/hub-state, Phone -> PC)
+  useEffect(() => {
+    if (applyingRemoteSyncRef.current) return
+    const timer = window.setTimeout(() => {
+      const target = onAndroidApk ? pcSyncUrl : ''
+      if (onAndroidApk) {
+        void pushStateToPc(target, state).catch(() => {})
+      } else {
+        void fetch('/api/hub-state', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ state, updatedAt: new Date().toISOString() }),
+        }).catch(() => {})
+      }
+    }, 800)
+    return () => window.clearTimeout(timer)
+  }, [state, onAndroidApk, pcSyncUrl])
+
+  const handleSavePcSyncUrl = useCallback((url: string) => {
+    const normalized = setPcSyncUrl(url)
+    setPcSyncUrlState(normalized)
+    void runPcSyncOnce(normalized, true)
+  }, [runPcSyncOnce])
 
   // Chrome AI Guard Extension Vault Sync Bridge (drains real timer ticks from Chrome)
   useEffect(() => {
@@ -735,10 +926,37 @@ export default function App() {
 
   const goTab = useCallback(
     (tab: NavTabId) => {
+      if (tab !== activeTab) {
+        tabHistoryRef.current = [...tabHistoryRef.current.slice(-15), activeTab]
+      }
       navigate(TAB_ROUTES[tab])
     },
-    [navigate],
+    [navigate, activeTab],
   )
+
+  const handleGoBack = useCallback(() => {
+    if (googleModalOpen) {
+      setGoogleModalOpen(false)
+      return
+    }
+    if (tabHistoryRef.current.length > 0) {
+      const prev = tabHistoryRef.current[tabHistoryRef.current.length - 1]
+      tabHistoryRef.current = tabHistoryRef.current.slice(0, -1)
+      navigate(TAB_ROUTES[prev])
+      return
+    }
+    if (activeTab !== 'youtube') {
+      navigate(TAB_ROUTES.youtube)
+    }
+  }, [googleModalOpen, activeTab, navigate])
+
+  useEffect(() => {
+    const onAndroidBack = () => {
+      handleGoBack()
+    }
+    window.addEventListener('sanctuary-android-back', onAndroidBack)
+    return () => window.removeEventListener('sanctuary-android-back', onAndroidBack)
+  }, [handleGoBack])
 
   return (
     <div className="relative min-h-screen overflow-x-clip bg-[#07080a] text-[#edece8]">
@@ -761,6 +979,8 @@ export default function App() {
         googleConnectedEmail={googleConnectedEmail}
         onOpenGoogleConnect={() => setGoogleModalOpen(true)}
         onNavigateTab={goTab}
+        canGoBack={tabHistoryRef.current.length > 0 || activeTab !== 'youtube' || googleModalOpen}
+        onGoBack={handleGoBack}
         onExitToSanctuaryOS={handleExitToSanctuaryOS}
         onGoogleSignIn={() => void handleGoogleSignIn()}
         onSignOut={() => void handleSignOut()}
@@ -846,6 +1066,8 @@ export default function App() {
                     items={state.mediaItems}
                     activeSession={activeSession}
                     calmGrayscale={state.config.calmGrayscale}
+                    pcSyncStatus={onAndroidApk ? pcSyncStatus : undefined}
+                    onSyncFromPc={onAndroidApk ? () => void runPcSyncOnce(pcSyncUrl, true) : undefined}
                     onAddItem={handleAddMediaItem}
                     onUpdateItem={handleUpdateMediaItem}
                     onDeleteItem={handleDeleteMediaItem}
@@ -890,6 +1112,8 @@ export default function App() {
                     supabaseConfigured={supabaseConfigured}
                     userEmail={authUser?.email ?? null}
                     onGoogleSignIn={() => void handleGoogleSignIn()}
+                    onEmailSignIn={handleEmailSignIn}
+                    onEmailSignUp={handleEmailSignUp}
                     onSignOut={() => void handleSignOut()}
                     onRequestRuleChange={handleRequestRuleChange}
                     onCancelPendingChange={handleCancelPendingChange}
@@ -900,6 +1124,10 @@ export default function App() {
                     onSaveSyncSettings={handleSaveSyncSettings}
                     onSimulateDrain={handleSimulateDrain}
                     onResetTodayDev={handleResetTodayDev}
+                    pcSyncUrl={onAndroidApk ? pcSyncUrl : pcLanDisplayUrl}
+                    pcSyncStatus={pcSyncStatus}
+                    onSavePcSyncUrl={handleSavePcSyncUrl}
+                    onSyncWithPcNow={() => void runPcSyncOnce(pcSyncUrl, true)}
                   />
                 }
               />

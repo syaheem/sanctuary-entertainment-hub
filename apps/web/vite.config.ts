@@ -1,4 +1,5 @@
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
@@ -1613,6 +1614,223 @@ Assign:
             }),
           )
         }
+      })
+
+      // 6. PC <-> Phone LAN Live Sync Endpoints (/api/lan-info & /api/hub-state)
+      const syncStateFile = path.resolve(process.cwd(), '.sanctuary-sync-state.json')
+      let persistedHubSync: { state: unknown; updatedAt: string | null } = {
+        state: null,
+        updatedAt: null,
+      }
+      try {
+        if (fs.existsSync(syncStateFile)) {
+          const parsed = JSON.parse(fs.readFileSync(syncStateFile, 'utf8')) as {
+            state?: unknown
+            updatedAt?: string | null
+          }
+          if (parsed && typeof parsed === 'object' && parsed.state) {
+            persistedHubSync = {
+              state: parsed.state,
+              updatedAt: parsed.updatedAt || new Date().toISOString(),
+            }
+          }
+        }
+      } catch {
+        // ignore corrupted cache
+      }
+
+      const detectLanIpv4 = (): string => {
+        const nets = os.networkInterfaces()
+        let fallback = '127.0.0.1'
+        for (const name of Object.keys(nets)) {
+          if (/vethernet|virtual|loopback|docker/i.test(name)) continue
+          for (const iface of nets[name] ?? []) {
+            if (iface.family === 'IPv4' && !iface.internal && !iface.address.startsWith('169.254.')) {
+              if (iface.address.startsWith('192.168.')) return iface.address
+              fallback = iface.address
+            }
+          }
+        }
+        return fallback
+      }
+
+      server.middlewares.use('/api/lan-info', (req, res) => {
+        if (handlePreflight(req, res)) return
+        const ip = detectLanIpv4()
+        res.statusCode = 200
+        res.setHeader('Content-Type', 'application/json')
+        res.end(JSON.stringify({ ip, lanUrl: `http://${ip}:5173`, hasState: Boolean(persistedHubSync.state) }))
+      })
+
+      server.middlewares.use('/api/hub-state', async (req, res) => {
+        if (handlePreflight(req, res)) return
+        if (req.method === 'GET') {
+          res.statusCode = 200
+          res.setHeader('Content-Type', 'application/json')
+          res.end(JSON.stringify(persistedHubSync))
+          return
+        }
+        if (req.method === 'POST') {
+          try {
+            const body = await readJsonBody<{ state?: unknown; updatedAt?: string }>(req, 8 * 1024 * 1024)
+            if (!body || !body.state) {
+              res.statusCode = 400
+              res.setHeader('Content-Type', 'application/json')
+              res.end(JSON.stringify({ error: 'Missing state payload' }))
+              return
+            }
+            const updatedAt = body.updatedAt || new Date().toISOString()
+            persistedHubSync = { state: body.state, updatedAt }
+            try {
+              fs.writeFileSync(syncStateFile, JSON.stringify(persistedHubSync), 'utf8')
+            } catch {
+              // ignore disk write issues
+            }
+            res.statusCode = 200
+            res.setHeader('Content-Type', 'application/json')
+            res.end(JSON.stringify({ ok: true, updatedAt }))
+          } catch (err) {
+            res.statusCode = 400
+            res.setHeader('Content-Type', 'application/json')
+            res.end(JSON.stringify({ error: err instanceof Error ? err.message : 'Invalid sync state' }))
+          }
+          return
+        }
+        res.statusCode = 405
+        res.setHeader('Content-Type', 'application/json')
+        res.end(JSON.stringify({ error: 'Use GET or POST' }))
+      })
+
+      // 6b. PC <-> Phone Book AI Art Sync (/api/book-arts)
+      const bookArtsDir = path.resolve(process.cwd(), '.sanctuary-book-arts')
+      const ensureBookArtsDir = () => {
+        if (!fs.existsSync(bookArtsDir)) {
+          fs.mkdirSync(bookArtsDir, { recursive: true })
+        }
+      }
+      const safeArtId = (raw: string) => raw.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 100)
+
+      server.middlewares.use('/api/book-arts', async (req, res) => {
+        if (handlePreflight(req, res)) return
+        ensureBookArtsDir()
+        const reqPath = (req.url ?? '').split('?')[0].replace(/^\/+/, '')
+        const reqUrl = new URL(req.url ?? '', 'http://localhost')
+
+        // GET /api/book-arts -> list manifest
+        if (req.method === 'GET' && !reqPath) {
+          const arts: {
+            bookId: string
+            kind: 'image' | 'video'
+            fileName: string
+            mimeType: string
+            updatedAt: string
+            size: number
+          }[] = []
+          try {
+            for (const f of fs.readdirSync(bookArtsDir)) {
+              if (!f.endsWith('.meta.json')) continue
+              try {
+                const meta = JSON.parse(fs.readFileSync(path.join(bookArtsDir, f), 'utf8'))
+                const binPath = path.join(bookArtsDir, `${meta.bookId}.bin`)
+                if (fs.existsSync(binPath)) {
+                  const stat = fs.statSync(binPath)
+                  arts.push({ ...meta, size: stat.size })
+                }
+              } catch {
+                // ignore bad meta
+              }
+            }
+          } catch {
+            // ignore
+          }
+          res.statusCode = 200
+          res.setHeader('Content-Type', 'application/json')
+          res.end(JSON.stringify({ arts }))
+          return
+        }
+
+        // POST /api/book-arts -> upload/upsert art (base64 JSON)
+        if (req.method === 'POST' && !reqPath) {
+          try {
+            const body = await readJsonBody<{
+              bookId?: string
+              kind?: 'image' | 'video'
+              fileName?: string
+              mimeType?: string
+              base64?: string
+              updatedAt?: string
+            }>(req, 32 * 1024 * 1024)
+            const id = safeArtId(body.bookId ?? '')
+            if (!id || !body.base64) {
+              res.statusCode = 400
+              res.setHeader('Content-Type', 'application/json')
+              res.end(JSON.stringify({ error: 'Missing bookId or base64 data' }))
+              return
+            }
+            const buf = Buffer.from(body.base64, 'base64')
+            const meta = {
+              bookId: id,
+              kind: body.kind === 'video' ? 'video' : 'image',
+              fileName: body.fileName || `${id}.png`,
+              mimeType: body.mimeType || (body.kind === 'video' ? 'video/mp4' : 'image/png'),
+              updatedAt: body.updatedAt || new Date().toISOString(),
+            }
+            fs.writeFileSync(path.join(bookArtsDir, `${id}.bin`), buf)
+            fs.writeFileSync(path.join(bookArtsDir, `${id}.meta.json`), JSON.stringify(meta), 'utf8')
+            res.statusCode = 200
+            res.setHeader('Content-Type', 'application/json')
+            res.end(JSON.stringify({ ok: true, bookId: id, size: buf.length }))
+          } catch (err) {
+            res.statusCode = 400
+            res.setHeader('Content-Type', 'application/json')
+            res.end(JSON.stringify({ error: err instanceof Error ? err.message : 'Upload failed' }))
+          }
+          return
+        }
+
+        const id = safeArtId(decodeURIComponent(reqPath))
+        const metaPath = path.join(bookArtsDir, `${id}.meta.json`)
+        const binPath = path.join(bookArtsDir, `${id}.bin`)
+
+        if (req.method === 'DELETE' && id) {
+          try { if (fs.existsSync(binPath)) fs.unlinkSync(binPath) } catch { /* ignore */ }
+          try { if (fs.existsSync(metaPath)) fs.unlinkSync(metaPath) } catch { /* ignore */ }
+          res.statusCode = 200
+          res.setHeader('Content-Type', 'application/json')
+          res.end(JSON.stringify({ ok: true }))
+          return
+        }
+
+        if (req.method === 'GET' && id) {
+          if (!fs.existsSync(binPath) || !fs.existsSync(metaPath)) {
+            res.statusCode = 404
+            res.setHeader('Content-Type', 'application/json')
+            res.end(JSON.stringify({ error: 'Book art not found' }))
+            return
+          }
+          try {
+            const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'))
+            const buf = fs.readFileSync(binPath)
+            if (reqUrl.searchParams.get('format') === 'json') {
+              res.statusCode = 200
+              res.setHeader('Content-Type', 'application/json')
+              res.end(JSON.stringify({ ...meta, base64: buf.toString('base64') }))
+              return
+            }
+            res.statusCode = 200
+            res.setHeader('Content-Type', meta.mimeType || 'application/octet-stream')
+            res.end(buf)
+          } catch (err) {
+            res.statusCode = 500
+            res.setHeader('Content-Type', 'application/json')
+            res.end(JSON.stringify({ error: err instanceof Error ? err.message : 'Read failed' }))
+          }
+          return
+        }
+
+        res.statusCode = 405
+        res.setHeader('Content-Type', 'application/json')
+        res.end(JSON.stringify({ error: 'Unsupported method' }))
       })
 
       server.middlewares.use('/api/extension-vault-sync', async (req, res) => {
