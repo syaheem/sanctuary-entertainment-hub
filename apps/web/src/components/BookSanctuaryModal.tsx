@@ -17,6 +17,7 @@ import {
   Play,
   SlidersHorizontal,
   Sparkles,
+  Star,
   StickyNote,
   Trash2,
   Upload,
@@ -831,6 +832,10 @@ export function BookSanctuaryModal({
 
   // PHASE 1: Setup & Google Flow Art Studio Modal
   const pct = Math.min(100, Math.round((book.progressCurrent / totalPages) * 100))
+  const overallRating =
+    typeof book.metadata.overallRating === 'number' ? book.metadata.overallRating : null
+  const ratedArcCount =
+    typeof book.metadata.ratedArcCount === 'number' ? book.metadata.ratedArcCount : 0
 
   return (
     <motion.div
@@ -865,9 +870,25 @@ export function BookSanctuaryModal({
               </div>
             )}
             <div className="min-w-0">
-              <h2 className="font-display truncate text-2xl font-medium text-white sm:text-3xl">
-                {book.title}
-              </h2>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="font-display truncate text-2xl font-medium text-white sm:text-3xl">
+                  {book.title}
+                </h2>
+                {overallRating !== null && (
+                  <span
+                    title={`Computed from ${ratedArcCount} rated arc${ratedArcCount === 1 ? '' : 's'}`}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-full border border-amber-300/40 bg-amber-400/15 px-2.5 py-0.5 font-mono-num text-xs font-bold text-amber-100"
+                  >
+                    <Star className="h-3.5 w-3.5 fill-amber-300 text-amber-300" />
+                    {overallRating.toFixed(1)} / 10
+                    {ratedArcCount > 0 && (
+                      <span className="hidden text-[10px] font-normal text-amber-200/80 sm:inline">
+                        · {ratedArcCount} arc{ratedArcCount === 1 ? '' : 's'}
+                      </span>
+                    )}
+                  </span>
+                )}
+              </div>
               <p className="truncate text-xs text-zinc-400">
                 {book.subtitle} · Page <strong className="text-zinc-200">{book.progressCurrent}</strong> of {totalPages} ({pct}%)
               </p>
@@ -915,7 +936,12 @@ export function BookSanctuaryModal({
                 : 'text-zinc-400 hover:text-white'
             }`}
           >
-            <Heart className="h-3.5 w-3.5" /> Quiz, Journal & Arcs
+            <Heart className="h-3.5 w-3.5" /> Quiz, Journal &amp; Arcs
+            {overallRating !== null && (
+              <span className="ml-1 inline-flex items-center gap-0.5 rounded-full bg-amber-400/20 px-1.5 py-0.5 font-mono-num text-[10px] font-bold text-amber-200">
+                ★ {overallRating.toFixed(1)}
+              </span>
+            )}
           </button>
         </div>
 

@@ -13,6 +13,7 @@ import {
   Plus,
   Search,
   Sparkles,
+  Star,
   Trash2,
   X,
 } from 'lucide-react'
@@ -855,6 +856,8 @@ export function BooksShelf({
                 const total = Math.max(1, book.progressTotal || 300)
                 const pct = Math.min(100, Math.round((book.progressCurrent / total) * 100))
                 const isReadingThis = activeSession?.itemId === book.id
+                const overallRating =
+                  typeof book.metadata.overallRating === 'number' ? book.metadata.overallRating : null
                 const hasFlowArt =
                   artBookIds.has(book.id) ||
                   (typeof book.metadata.customArtUrl === 'string' &&
@@ -939,6 +942,14 @@ export function BooksShelf({
                         <Trash2 className="h-3.5 w-3.5" />
                       </button>
 
+                      {/* Overall Rating Badge from Arc Scores */}
+                      {overallRating !== null && (
+                        <div className="pointer-events-none absolute bottom-2 left-2 inline-flex items-center gap-1 rounded-full border border-amber-300/45 bg-black/75 px-2.5 py-0.5 font-mono-num text-[11px] font-bold text-amber-200 shadow-lg backdrop-blur-md transition group-hover:opacity-0">
+                          <Star className="h-3 w-3 fill-amber-300 text-amber-300" />
+                          {overallRating.toFixed(1)}
+                        </div>
+                      )}
+
                       {/* Hover Click-to-Read Pill */}
                       <div className="pointer-events-none absolute inset-x-0 bottom-0 flex justify-center bg-gradient-to-t from-black/85 via-black/30 to-transparent p-3 opacity-0 transition group-hover:opacity-100">
                         <span className="rounded-full bg-emerald-400 px-3 py-1 text-[10px] font-semibold text-black shadow-lg">
@@ -958,7 +969,15 @@ export function BooksShelf({
                           <span>
                             p. <strong className="text-zinc-200">{book.progressCurrent}</strong>/{total}
                           </span>
-                          <span className="font-mono-num text-emerald-300">{pct}%</span>
+                          <div className="flex items-center gap-1.5">
+                            {overallRating !== null && (
+                              <span className="inline-flex items-center gap-0.5 font-mono-num font-semibold text-amber-300">
+                                <Star className="h-2.5 w-2.5 fill-amber-300 text-amber-300" />
+                                {overallRating.toFixed(1)}/10
+                              </span>
+                            )}
+                            <span className="font-mono-num text-emerald-300">{pct}%</span>
+                          </div>
                         </div>
                         <div className="mt-1 h-1 overflow-hidden rounded-full bg-white/[0.08]">
                           <div

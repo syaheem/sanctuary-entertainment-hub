@@ -34,11 +34,80 @@ import {
 import { getSavedMobileGeminiKey, saveMobileGeminiKey } from '../lib/bookAi'
 import {
   getAndroidGatekeeperStatus,
+  getPcGuardStatus,
   isCapacitorAndroid,
+  isTauriDesktop,
   openAndroidAccessibilitySettings,
+  restoreAndroidNormalMode,
+  restorePcNormalMode,
   setAndroidGatekeeperConfig,
+  setPcGuardConfig,
   type AndroidGatekeeperStatus,
+  type PcGuardStatus,
 } from '../lib/nativeEmbed'
+
+const LOCAL_PC_GUARD_KEY = 'sanctuary_local_pc_guard_v1'
+
+const PC_GUARD_PRESETS = [
+  {
+    label: 'Steam & PC Games',
+    exes: [
+      'steam.exe',
+      'steamwebhelper.exe',
+      'epicgameslauncher.exe',
+      'riotclientservices.exe',
+      'valorant.exe',
+      'valorant-win64-shipping.exe',
+      'robloxplayerbeta.exe',
+    ],
+  },
+  {
+    label: 'Social & Streaming Apps',
+    exes: ['discord.exe', 'netflix.exe', 'tiktok.exe'],
+  },
+  {
+    label: 'Block App Store / New Downloads',
+    exes: ['winstore.app.exe', 'appinstaller.exe', 'winget.exe'],
+  },
+] as const
+
+const PHONE_GUARD_PRESETS = [
+  { label: 'YouTube App', pkgs: ['com.google.android.youtube'] },
+  { label: 'TikTok App', pkgs: ['com.zhiliaoapp.musically', 'com.ss.android.ugc.trill'] },
+  { label: 'Instagram', pkgs: ['com.instagram.android'] },
+  {
+    label: 'Reddit / X / Twitch',
+    pkgs: ['com.reddit.frontpage', 'com.twitter.android', 'tv.twitch.android.app'],
+  },
+  {
+    label: 'Netflix / Discord / Roblox',
+    pkgs: ['com.netflix.mediaclient', 'com.discord', 'com.roblox.client'],
+  },
+  {
+    label: 'Block New App Downloads (Play Store & APK)',
+    pkgs: ['com.android.vending', 'com.google.android.packageinstaller', 'com.android.packageinstaller'],
+    togglesDownloads: true,
+  },
+] as const
+
+function loadLocalPcGuard(): { enabled: boolean; blockedProcesses: string[] } {
+  try {
+    const raw = localStorage.getItem(LOCAL_PC_GUARD_KEY)
+    if (!raw) {
+      return {
+        enabled: false,
+        blockedProcesses: [...PC_GUARD_PRESETS[0].exes],
+      }
+    }
+    const parsed = JSON.parse(raw) as { enabled?: boolean; blockedProcesses?: string[] }
+    return {
+      enabled: Boolean(parsed.enabled),
+      blockedProcesses: Array.isArray(parsed.blockedProcesses) ? parsed.blockedProcesses : [],
+    }
+  } catch {
+    return { enabled: false, blockedProcesses: [...PC_GUARD_PRESETS[0].exes] }
+  }
+}
 
 interface BudgetAndRulesViewProps {
   config: BudgetConfig
@@ -119,16 +188,96 @@ export function BudgetAndRulesView({
     setPcUrlDraft(pcSyncUrl)
   }, [pcSyncUrl])
   const onAndroidApk = isCapacitorAndroid()
+  const onDesktopTauri = isTauriDesktop()
+  const [pcGuard, setPcGuard] = useState<PcGuardStatus>(() => {
+    const saved = loadLocalPcGuard()
+    return {
+      enabled: saved.enabled,
+      blockedProcesses: saved.blockedProcesses,
+      lastBlocked: null,
+      lastBlockedAt: null,
+      totalBlocks: 0,
+    }
+  })
+  const [customExeInput, setCustomExeInput] = useState('')
   const [gatekeeper, setGatekeeper] = useState<AndroidGatekeeperStatus>({
     serviceActive: false,
-    enabled: true,
+    enabled: false,
     vaultLocked: false,
+    blockDownloads: false,
     blockedPackages: [
       'com.google.android.youtube',
       'com.zhiliaoapp.musically',
       'com.ss.android.ugc.trill',
     ],
   })
+
+  // Sync device-local PC Guard with Rust Tauri backend (NEVER synced to Supabase/phone!)
+  useEffect(() => {
+    if (!onDesktopTauri) return
+    const saved = loadLocalPcGuard()
+    void setPcGuardConfig({
+      enabled: saved.enabled,
+      blockedProcesses: saved.blockedProcesses,
+    }).then((st) => {
+      if (st) setPcGuard(st)
+    })
+    const poll = setInterval(() => {
+      void getPcGuardStatus().then((st) => {
+        if (st) setPcGuard(st)
+      })
+    }, 4000)
+    return () => clearInterval(poll)
+  }, [onDesktopTauri])
+
+  const persistPcGuard = async (patch: { enabled?: boolean; blockedProcesses?: string[] }) => {
+    const nextEnabled = patch.enabled ?? pcGuard.enabled
+    const nextProcs = patch.blockedProcesses ?? pcGuard.blockedProcesses
+    try {
+      localStorage.setItem(
+        LOCAL_PC_GUARD_KEY,
+        JSON.stringify({ enabled: nextEnabled, blockedProcesses: nextProcs }),
+      )
+    } catch {
+      // ignore storage quota errors
+    }
+    setPcGuard((prev) => ({ ...prev, enabled: nextEnabled, blockedProcesses: nextProcs }))
+    const updated = await setPcGuardConfig({ enabled: nextEnabled, blockedProcesses: nextProcs })
+    if (updated) setPcGuard(updated)
+  }
+
+  const togglePcPreset = (exes: readonly string[]) => {
+    const hasAll = exes.every((exe) => pcGuard.blockedProcesses.includes(exe))
+    const next = hasAll
+      ? pcGuard.blockedProcesses.filter((exe) => !exes.includes(exe))
+      : Array.from(new Set([...pcGuard.blockedProcesses, ...exes]))
+    void persistPcGuard({ blockedProcesses: next })
+  }
+
+  const handleAddCustomExe = (e: React.FormEvent) => {
+    e.preventDefault()
+    const raw = customExeInput.trim().toLowerCase()
+    if (!raw) return
+    const exe = raw.endsWith('.exe') ? raw : `${raw}.exe`
+    if (!pcGuard.blockedProcesses.includes(exe)) {
+      void persistPcGuard({ blockedProcesses: [...pcGuard.blockedProcesses, exe] })
+    }
+    setCustomExeInput('')
+  }
+
+  const handleRestorePcNormal = async () => {
+    try {
+      localStorage.setItem(
+        LOCAL_PC_GUARD_KEY,
+        JSON.stringify({ enabled: false, blockedProcesses: pcGuard.blockedProcesses }),
+      )
+    } catch {
+      // ignore
+    }
+    setPcGuard((prev) => ({ ...prev, enabled: false }))
+    const updated = await restorePcNormalMode()
+    if (updated) setPcGuard(updated)
+  }
 
   useEffect(() => {
     if (!onAndroidApk) return
@@ -145,13 +294,34 @@ export function BudgetAndRulesView({
     return () => document.removeEventListener('visibilitychange', onVis)
   }, [onAndroidApk])
 
-  const toggleGatekeeperPkg = async (pkgs: string[]) => {
+  const toggleGatekeeperPkg = async (pkgs: string[], togglesDownloads?: boolean) => {
     const hasAll = pkgs.every((p) => gatekeeper.blockedPackages.includes(p))
     const next = hasAll
       ? gatekeeper.blockedPackages.filter((p) => !pkgs.includes(p))
       : Array.from(new Set([...gatekeeper.blockedPackages, ...pkgs]))
-    setGatekeeper((prev) => ({ ...prev, blockedPackages: next }))
-    const updated = await setAndroidGatekeeperConfig({ blockedPackages: next })
+    const nextDownloads = togglesDownloads ? !hasAll : gatekeeper.blockDownloads
+    setGatekeeper((prev) => ({
+      ...prev,
+      blockedPackages: next,
+      blockDownloads: nextDownloads,
+    }))
+    const updated = await setAndroidGatekeeperConfig({
+      blockedPackages: next,
+      ...(togglesDownloads ? { blockDownloads: nextDownloads } : {}),
+    })
+    if (updated) setGatekeeper(updated)
+  }
+
+  const handleTogglePhoneGuard = async () => {
+    const nextEnabled = !gatekeeper.enabled
+    setGatekeeper((prev) => ({ ...prev, enabled: nextEnabled }))
+    const updated = await setAndroidGatekeeperConfig({ enabled: nextEnabled })
+    if (updated) setGatekeeper(updated)
+  }
+
+  const handleRestorePhoneNormal = async () => {
+    setGatekeeper((prev) => ({ ...prev, enabled: false, blockDownloads: false }))
+    const updated = await restoreAndroidNormalMode()
     if (updated) setGatekeeper(updated)
   }
 
@@ -854,60 +1024,73 @@ export function BudgetAndRulesView({
         )}
       </section>
 
-      {/* Android App Gatekeeper (Built into APK) */}
+      {/* PC Entertainment Guard (This PC Only — Non-Shared, 100% Reversible) */}
       <section className="glass-panel rounded-3xl p-6">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <div className="flex flex-wrap items-center gap-2">
-              <h3 className="font-display text-2xl font-medium text-white">
-                Android App Gatekeeper
+              <h3 className="font-display flex items-center gap-2 text-2xl font-medium text-white">
+                <Laptop className="h-5 w-5 text-amber-300" />
+                PC Entertainment Guard
               </h3>
+              <span className="rounded-full border border-white/10 bg-black/45 px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-zinc-300">
+                This PC Only · Not Shared
+              </span>
               <span
                 className={`rounded-full border px-2.5 py-0.5 text-[10px] font-semibold ${
-                  onAndroidApk && gatekeeper.serviceActive
+                  onDesktopTauri && pcGuard.enabled
                     ? 'border-emerald-400/40 bg-emerald-500/15 text-emerald-200'
-                    : onAndroidApk
-                      ? 'border-amber-300/35 bg-amber-400/15 text-amber-100'
-                      : 'border-white/10 bg-black/40 text-zinc-400'
+                    : 'border-white/10 bg-black/40 text-zinc-400'
                 }`}
               >
-                {onAndroidApk
-                  ? gatekeeper.serviceActive
-                    ? 'Active & Guarding'
-                    : 'Enable in 1 Tap'
-                  : 'Android APK Feature'}
+                {onDesktopTauri
+                  ? pcGuard.enabled
+                    ? 'Active & Guarding This PC'
+                    : 'Paused — Normal PC Mode'
+                  : 'Windows Desktop Feature'}
               </span>
             </div>
             <p className="mt-1 max-w-2xl text-xs text-zinc-400">
-              Anytime you tap the standalone YouTube or TikTok icon on your phone, Sanctuary intercepts it and redirects straight into the monitored Hub so your AI timer always runs. Never reads screen content or messages.
+              Pauses selected games, entertainment apps, or app stores while Sanctuary Desktop is running. Stored strictly on this PC — never synced to your phone or Supabase.
             </p>
           </div>
-          {onAndroidApk && (
-            <button
-              type="button"
-              onClick={() => void openAndroidAccessibilitySettings()}
-              className="shrink-0 rounded-full bg-emerald-400 px-4 py-2 text-xs font-semibold text-black hover:bg-emerald-300"
-            >
-              {gatekeeper.serviceActive ? 'Accessibility Settings' : 'Enable Gatekeeper'}
-            </button>
+          {onDesktopTauri && (
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void persistPcGuard({ enabled: !pcGuard.enabled })}
+                className={`rounded-full px-4 py-2 text-xs font-semibold transition ${
+                  pcGuard.enabled
+                    ? 'border border-amber-300/40 bg-amber-400/20 text-amber-100 hover:bg-amber-400/30'
+                    : 'bg-white/10 text-white hover:bg-white/20'
+                }`}
+              >
+                {pcGuard.enabled ? 'Pause Guard' : 'Turn Guard ON'}
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleRestorePcNormal()}
+                className="rounded-full bg-emerald-400 px-4 py-2 text-xs font-bold text-black hover:bg-emerald-300"
+              >
+                Restore PC to Normal
+              </button>
+            </div>
           )}
         </div>
 
+        <div className="mt-3 rounded-2xl border border-emerald-400/20 bg-emerald-500/[0.06] px-4 py-2.5 text-[11px] leading-relaxed text-emerald-100/90">
+          <strong>100% Reversible &amp; System-Safe:</strong> Runs purely in memory inside Sanctuary Desktop. Never edits Windows Registry, Explorer, or system files — closing Sanctuary or clicking <strong>Restore PC to Normal</strong> instantly returns your PC to its original state. Emergency backup: double-click <code className="text-emerald-200">RESTORE_NORMAL_PC.bat</code> in the project folder.
+        </div>
+
         <div className="mt-4 flex flex-wrap gap-2">
-          {(
-            [
-              ['YouTube App', ['com.google.android.youtube']],
-              ['TikTok App', ['com.zhiliaoapp.musically', 'com.ss.android.ugc.trill']],
-              ['Instagram App', ['com.instagram.android']],
-            ] as const
-          ).map(([label, pkgs]) => {
-            const active = pkgs.every((p) => gatekeeper.blockedPackages.includes(p))
+          {PC_GUARD_PRESETS.map((preset) => {
+            const active = preset.exes.every((exe) => pcGuard.blockedProcesses.includes(exe))
             return (
               <button
-                key={label}
+                key={preset.label}
                 type="button"
-                disabled={!onAndroidApk}
-                onClick={() => void toggleGatekeeperPkg([...pkgs])}
+                disabled={!onDesktopTauri}
+                onClick={() => togglePcPreset(preset.exes)}
                 className={`flex items-center gap-2 rounded-full border px-4 py-2 text-xs font-medium transition disabled:opacity-60 ${
                   active
                     ? 'border-emerald-400/40 bg-emerald-500/15 text-emerald-100'
@@ -915,7 +1098,125 @@ export function BudgetAndRulesView({
                 }`}
               >
                 <Shield className="h-3.5 w-3.5" />
-                {label}: <strong>{active ? 'Redirect to Hub' : 'Allowed'}</strong>
+                {preset.label}: <strong>{active ? 'Guarded' : 'Allowed'}</strong>
+              </button>
+            )
+          })}
+        </div>
+
+        {onDesktopTauri && (
+          <div className="mt-4 space-y-2.5">
+            <form onSubmit={handleAddCustomExe} className="flex flex-col gap-2 sm:flex-row">
+              <input
+                type="text"
+                value={customExeInput}
+                onChange={(e) => setCustomExeInput(e.target.value)}
+                placeholder="Add custom game/app .exe (e.g. minecraftlauncher.exe)"
+                className="flex-1 rounded-2xl border border-white/10 bg-black/50 px-3.5 py-2 text-xs text-white placeholder-zinc-500"
+              />
+              <button
+                type="submit"
+                className="inline-flex items-center justify-center gap-1.5 rounded-2xl bg-white/10 px-4 py-2 text-xs font-semibold text-white hover:bg-white/20"
+              >
+                <Plus className="h-3.5 w-3.5" /> Add .exe
+              </button>
+            </form>
+            {pcGuard.lastBlocked && (
+              <p className="text-[11px] text-amber-200/90">
+                Last intercepted on this PC: <code>{pcGuard.lastBlocked}</code> ({pcGuard.totalBlocks} total)
+              </p>
+            )}
+          </div>
+        )}
+      </section>
+
+      {/* Phone Entertainment Guard (This Phone Only — Non-Shared, 100% Reversible) */}
+      <section className="glass-panel rounded-3xl p-6">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="font-display flex items-center gap-2 text-2xl font-medium text-white">
+                <Smartphone className="h-5 w-5 text-emerald-400" />
+                Phone Entertainment Guard
+              </h3>
+              <span className="rounded-full border border-white/10 bg-black/45 px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-zinc-300">
+                This Phone Only · Not Shared
+              </span>
+              <span
+                className={`rounded-full border px-2.5 py-0.5 text-[10px] font-semibold ${
+                  onAndroidApk && gatekeeper.serviceActive && gatekeeper.enabled
+                    ? 'border-emerald-400/40 bg-emerald-500/15 text-emerald-200'
+                    : onAndroidApk
+                      ? 'border-amber-300/35 bg-amber-400/15 text-amber-100'
+                      : 'border-white/10 bg-black/40 text-zinc-400'
+                }`}
+              >
+                {onAndroidApk
+                  ? gatekeeper.serviceActive && gatekeeper.enabled
+                    ? 'Active & Guarding Phone'
+                    : !gatekeeper.serviceActive
+                      ? 'Enable Accessibility'
+                      : 'Paused — Normal Phone Mode'
+                  : 'Android APK Feature'}
+              </span>
+            </div>
+            <p className="mt-1 max-w-2xl text-xs text-zinc-400">
+              Anytime you tap blocked entertainment apps (or Play Store / APK Installer when enabled), Sanctuary redirects straight into the Hub. Stored strictly on this phone — never synced to your PC.
+            </p>
+          </div>
+          {onAndroidApk && (
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void handleTogglePhoneGuard()}
+                className={`rounded-full px-4 py-2 text-xs font-semibold transition ${
+                  gatekeeper.enabled
+                    ? 'border border-amber-300/40 bg-amber-400/20 text-amber-100 hover:bg-amber-400/30'
+                    : 'bg-white/10 text-white hover:bg-white/20'
+                }`}
+              >
+                {gatekeeper.enabled ? 'Pause Guard' : 'Turn Guard ON'}
+              </button>
+              <button
+                type="button"
+                onClick={() => void openAndroidAccessibilitySettings()}
+                className="rounded-full border border-white/15 bg-black/45 px-4 py-2 text-xs font-semibold text-white hover:bg-white/10"
+              >
+                {gatekeeper.serviceActive ? 'Accessibility' : 'Enable Accessibility'}
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleRestorePhoneNormal()}
+                className="rounded-full bg-emerald-400 px-4 py-2 text-xs font-bold text-black hover:bg-emerald-300"
+              >
+                Restore Phone to Normal
+              </button>
+            </div>
+          )}
+        </div>
+
+        <div className="mt-3 rounded-2xl border border-emerald-400/20 bg-emerald-500/[0.06] px-4 py-2.5 text-[11px] leading-relaxed text-emerald-100/90">
+          <strong>100% Reversible &amp; System-Safe:</strong> Never reads screen content or messages, and never locks Android Settings, Calls, Messages, or your Home screen. Tap <strong>Restore Phone to Normal</strong> anytime (or toggle off Sanctuary in Android Settings → Accessibility) to return your phone to 100% normal immediately.
+        </div>
+
+        <div className="mt-4 flex flex-wrap gap-2">
+          {PHONE_GUARD_PRESETS.map((preset) => {
+            const active = preset.pkgs.every((p) => gatekeeper.blockedPackages.includes(p))
+            const togglesDl = 'togglesDownloads' in preset && preset.togglesDownloads
+            return (
+              <button
+                key={preset.label}
+                type="button"
+                disabled={!onAndroidApk}
+                onClick={() => void toggleGatekeeperPkg([...preset.pkgs], togglesDl)}
+                className={`flex items-center gap-2 rounded-full border px-4 py-2 text-xs font-medium transition disabled:opacity-60 ${
+                  active
+                    ? 'border-emerald-400/40 bg-emerald-500/15 text-emerald-100'
+                    : 'border-white/10 bg-black/40 text-zinc-400 hover:text-white'
+                }`}
+              >
+                <Shield className="h-3.5 w-3.5" />
+                {preset.label}: <strong>{active ? 'Blocked / Redirect' : 'Allowed'}</strong>
               </button>
             )
           })}

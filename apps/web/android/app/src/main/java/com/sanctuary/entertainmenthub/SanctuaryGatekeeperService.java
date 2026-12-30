@@ -40,15 +40,14 @@ public class SanctuaryGatekeeperService extends AccessibilityService {
         if (pkgSeq == null) return;
         String pkg = pkgSeq.toString();
 
-        // Never intercept ourselves or system UI
+        // Never intercept ourselves or critical system / phone / launcher / keyboard apps
         if (pkg.equals(getPackageName())
-                || pkg.equals("com.android.systemui")
-                || pkg.equals("com.android.settings")) {
+                || isSystemSafePackage(pkg)) {
             return;
         }
 
         SharedPreferences prefs = getSharedPreferences(SanctuaryEmbedPlugin.PREFS_NAME, MODE_PRIVATE);
-        boolean enabled = prefs.getBoolean(SanctuaryEmbedPlugin.KEY_ENABLED, true);
+        boolean enabled = prefs.getBoolean(SanctuaryEmbedPlugin.KEY_ENABLED, false);
         if (!enabled) return;
 
         Set<String> blocked = prefs.getStringSet(SanctuaryEmbedPlugin.KEY_BLOCKED, defaultBlocked());
@@ -69,11 +68,34 @@ public class SanctuaryGatekeeperService extends AccessibilityService {
         launch.putExtra("sanctuary_redirect_from", pkg);
         startActivity(launch);
 
+        final boolean isInstaller = pkg.equals("com.android.vending")
+                || pkg.equals("com.google.android.packageinstaller")
+                || pkg.equals("com.android.packageinstaller");
         mainHandler.post(() -> Toast.makeText(
                 getApplicationContext(),
-                "Open YouTube & TikTok inside Sanctuary so your AI timer stays active.",
+                isInstaller
+                        ? "App downloads paused by Sanctuary Phone Guard. Tap Restore Normal in Settings anytime."
+                        : "Blocked by Sanctuary Phone Guard — use Sanctuary or tap Restore Normal anytime.",
                 Toast.LENGTH_SHORT
         ).show());
+    }
+
+    static boolean isSystemSafePackage(String pkg) {
+        if (pkg == null) return true;
+        String lower = pkg.toLowerCase();
+        return lower.equals("com.android.systemui")
+                || lower.equals("com.android.settings")
+                || lower.equals("com.android.phone")
+                || lower.equals("com.android.dialer")
+                || lower.equals("com.google.android.dialer")
+                || lower.equals("com.android.contacts")
+                || lower.equals("com.android.mms")
+                || lower.equals("com.android.apps.messaging")
+                || lower.equals("com.google.android.apps.messaging")
+                || lower.equals("com.android.emergency")
+                || lower.contains("launcher")
+                || lower.contains("inputmethod")
+                || lower.contains("keyboard");
     }
 
     @Override

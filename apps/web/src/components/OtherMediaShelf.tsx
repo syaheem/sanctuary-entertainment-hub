@@ -124,6 +124,7 @@ const OTHER_CATS: {
 ]
 
 const QUICK_SITES = [
+  { label: 'Google', url: 'https://www.google.com/', tag: '0x Search', tier: 'green' as DopamineTier },
   { label: 'Wikipedia', url: 'https://en.wikipedia.org/wiki/Main_Page', tag: '0x Study', tier: 'green' as DopamineTier },
   { label: 'GitHub', url: 'https://github.com/explore', tag: '0x Docs', tier: 'green' as DopamineTier },
   { label: 'Hacker News', url: 'https://news.ycombinator.com/', tag: '0.5x Read', tier: 'amber' as DopamineTier },
@@ -131,6 +132,119 @@ const QUICK_SITES = [
   { label: 'Crunchyroll', url: 'https://www.crunchyroll.com/', tag: '2x Anime', tier: 'red' as DopamineTier },
   { label: 'Twitch', url: 'https://www.twitch.tv/', tag: '2x Stream', tier: 'red' as DopamineTier },
 ]
+
+function evaluateUrlLocally(targetUrl: string): ActivePageEvaluation {
+  let host = ''
+  let path = ''
+  try {
+    const parsed = new URL(targetUrl)
+    host = parsed.hostname.replace(/^www\./i, '').toLowerCase()
+    path = parsed.pathname.toLowerCase()
+  } catch {
+    host = targetUrl.toLowerCase()
+  }
+
+  // Store & Download sites -> high drain / caution
+  if (
+    host === 'play.google.com' ||
+    host.includes('apkpure') ||
+    host.includes('apkmirror') ||
+    host.includes('steam') ||
+    host.includes('epicgames') ||
+    host.includes('itch.io') ||
+    host.includes('softonic') ||
+    host.includes('roblox')
+  ) {
+    return {
+      score: 10,
+      benefitLevel: 'entertainment',
+      tier: 'red',
+      multiplier: 2.5,
+      category: 'Store / Downloads',
+      reason: 'App store or download site — tracked at 2.5x inside Sanctuary Guard.',
+      engine: 'local-fallback',
+    }
+  }
+
+  // Search, Docs & Study -> 0x free
+  if (
+    host === 'google.com' ||
+    host.endsWith('.google.com') ||
+    host === 'wikipedia.org' ||
+    host.endsWith('.wikipedia.org') ||
+    host === 'github.com' ||
+    host.endsWith('.github.com') ||
+    host === 'stackoverflow.com' ||
+    host.startsWith('docs.') ||
+    host.startsWith('developer.')
+  ) {
+    return {
+      score: 90,
+      benefitLevel: 'free',
+      tier: 'green',
+      multiplier: 0,
+      category: 'Search & Research',
+      reason: 'Search, documentation, or study resource — 0x vault drain.',
+      engine: 'local-fallback',
+    }
+  }
+
+  // High-dopamine entertainment / social
+  if (
+    host.includes('twitch.tv') ||
+    host.includes('crunchyroll.com') ||
+    host.includes('netflix.com') ||
+    host.includes('reddit.com') ||
+    host === 'x.com' ||
+    host.includes('twitter.com') ||
+    host.includes('instagram.com') ||
+    host.includes('9anime') ||
+    host.includes('hianime') ||
+    host.includes('tiktok.com')
+  ) {
+    return {
+      score: 18,
+      benefitLevel: 'entertainment',
+      tier: 'red',
+      multiplier: 2.0,
+      category: 'Entertainment',
+      reason: path.includes('shorts')
+        ? 'Short-form entertainment feed — 2.0x drain.'
+        : 'Entertainment or social platform — 2.0x drain.',
+      engine: 'local-fallback',
+    }
+  }
+
+  // Beneficial reading & news
+  if (
+    host.includes('news.ycombinator.com') ||
+    host.includes('reuters.com') ||
+    host.includes('bbc.com') ||
+    host.includes('nytimes.com') ||
+    host.includes('substack.com') ||
+    host.includes('medium.com')
+  ) {
+    return {
+      score: 74,
+      benefitLevel: 'beneficial',
+      tier: 'amber',
+      multiplier: 0.5,
+      category: 'Reading & News',
+      reason: 'Long-form news or articles — reduced 0.5x drain.',
+      engine: 'local-fallback',
+    }
+  }
+
+  return {
+    score: 52,
+    benefitLevel: 'balanced',
+    tier: 'amber',
+    multiplier: 1.0,
+    category: 'Web',
+    reason: 'General web browsing — standard 1.0x drain.',
+    engine: 'local-fallback',
+  }
+}
 
 function looksLikeUrl(raw: string): string | null {
   const t = raw.trim()
@@ -216,17 +330,21 @@ export function OtherMediaShelf({
     } catch {
       domain = targetUrl
     }
-    const res = await fetch('/api/ai-evaluate-page', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        url: targetUrl,
-        title: pageTitle || domain,
-        domain,
-      }),
-    })
-    if (!res.ok) throw new Error(`HTTP ${res.status}`)
-    return (await res.json()) as ActivePageEvaluation
+    try {
+      const res = await fetch('/api/ai-evaluate-page', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          url: targetUrl,
+          title: pageTitle || domain,
+          domain,
+        }),
+      })
+      if (!res.ok) throw new Error(`HTTP ${res.status}`)
+      return (await res.json()) as ActivePageEvaluation
+    } catch {
+      return evaluateUrlLocally(targetUrl)
+    }
   }
 
   const closeBrowser = async () => {
@@ -253,14 +371,8 @@ export function OtherMediaShelf({
     setOmnibox(cleanUrl)
     lastPolledUrlRef.current = cleanUrl
 
-    let ev: ActivePageEvaluation = {
-      score: 50,
-      benefitLevel: 'balanced',
-      tier: 'amber',
-      multiplier: 1.0,
-      category: 'Web',
-      reason: 'Evaluating page with AI...',
-    }
+    let ev: ActivePageEvaluation = evaluateUrlLocally(cleanUrl)
+    setActiveEval(ev)
 
     try {
       ev = await evaluateUrlWithAi(cleanUrl, suggestedTitle)
@@ -421,15 +533,16 @@ export function OtherMediaShelf({
       await openInsideSanctuary(maybeUrl)
       return
     }
-    // Run custom in-app search engine
+    // On Desktop Tauri & Android APK, launch real live Google Search directly inside the embedded WebView
+    if (nativeEnv) {
+      const googleUrl = `https://www.google.com/search?q=${encodeURIComponent(raw)}`
+      await openInsideSanctuary(googleUrl, `Google: ${raw}`)
+      return
+    }
+    // Browser / GitHub Pages fallback: run custom in-app search engine
     setSearching(true)
     setSearchError(null)
     setLastQuery(raw)
-    if (nativeMounted) {
-      await unmountNativeEmbeddedSite()
-      setNativeMounted(false)
-      setBrowserUrl(null)
-    }
     try {
       const res = await fetch(`/api/web-search?q=${encodeURIComponent(raw)}`)
       const data = (await res.json()) as { results?: WebSearchResult[]; error?: string }
@@ -483,14 +596,24 @@ export function OtherMediaShelf({
         <div className="border-b border-white/[0.08] bg-black/35 p-4 sm:p-5">
           <form onSubmit={(e) => void handleOmniboxSubmit(e)} className="flex flex-col gap-2.5 sm:flex-row">
             {nativeMounted && (
-              <button
-                type="button"
-                onClick={() => void closeBrowser()}
-                title="Back to Search Results"
-                className="flex items-center justify-center gap-1.5 rounded-2xl border border-white/15 bg-black/55 px-3.5 py-2.5 text-xs font-medium text-zinc-200 hover:bg-white/10"
-              >
-                <ArrowLeft className="h-3.5 w-3.5" /> Search
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => void closeBrowser()}
+                  title="Back to Search Results"
+                  className="flex items-center justify-center gap-1.5 rounded-2xl border border-white/15 bg-black/55 px-3.5 py-2.5 text-xs font-medium text-zinc-200 hover:bg-white/10"
+                >
+                  <ArrowLeft className="h-3.5 w-3.5" /> Hub
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void openInsideSanctuary('https://www.google.com/', 'Google')}
+                  title="Go to Google Home"
+                  className="flex items-center justify-center gap-1.5 rounded-2xl border border-emerald-400/35 bg-emerald-500/15 px-3.5 py-2.5 text-xs font-semibold text-emerald-100 hover:bg-emerald-500/25"
+                >
+                  <Globe className="h-3.5 w-3.5" /> Google Home
+                </button>
+              </>
             )}
             <div className="relative flex-1">
               <Search className="pointer-events-none absolute top-1/2 left-4 h-4 w-4 -translate-y-1/2 text-emerald-300/80" />
@@ -498,7 +621,7 @@ export function OtherMediaShelf({
                 type="text"
                 value={omnibox}
                 onChange={(e) => setOmnibox(e.target.value)}
-                placeholder="Search the web inside Sanctuary OR paste a URL (e.g. wikipedia.org, crunchyroll.com)..."
+                placeholder="Google anything inside Sanctuary or paste any website URL..."
                 className="w-full rounded-2xl border border-white/10 bg-black/55 py-3 pr-10 pl-11 text-xs text-white placeholder-zinc-500 focus:border-emerald-400/50 focus:outline-none sm:text-sm"
               />
               {omnibox && (
@@ -645,15 +768,22 @@ export function OtherMediaShelf({
               </div>
             ) : (
               <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-white/10 bg-black/25 px-6 py-10 text-center">
-                <Globe className="h-7 w-7 text-emerald-300/70" />
+                <Globe className="h-8 w-8 text-emerald-300/80" />
                 <p className="font-display mt-3 text-2xl font-medium text-white">
-                  Search & Browse Inside Sanctuary
+                  Google &amp; Browse Inside Sanctuary
                 </p>
                 <p className="mt-1 max-w-md text-xs text-zinc-400">
                   {nativeEnv
-                    ? 'Every website you search or open runs directly inside this app window — scored live by Gemini AI with your shared Dopamine Vault timer.'
-                    : 'Search results run right here inside Sanctuary with AI drain previews. Use the Windows desktop app to embed full websites natively inside the box.'}
+                    ? 'Runs live Google Search and websites directly inside this app window on both PC and Android — scored by AI with your Dopamine Vault timer and downloads paused when Guard is ON.'
+                    : 'Search results run right here inside Sanctuary with AI drain previews. Use the Windows desktop app or Android APK to embed live Google natively inside the box.'}
                 </p>
+                <button
+                  type="button"
+                  onClick={() => void openInsideSanctuary('https://www.google.com/', 'Google')}
+                  className="mt-5 inline-flex items-center gap-2 rounded-full bg-amber-400 px-6 py-2.5 text-xs font-bold text-black shadow-lg transition hover:bg-amber-300"
+                >
+                  <Globe className="h-4 w-4" /> Open Google Inside Sanctuary
+                </button>
               </div>
             )}
           </div>

@@ -8,8 +8,10 @@ import {
   Plus,
   RefreshCw,
   Sparkles,
+  Star,
   Trash2,
   Trophy,
+  X,
   XCircle,
 } from 'lucide-react'
 import type { MediaItem } from '../types'
@@ -46,11 +48,13 @@ interface ArcRankingEntry {
   keyMoments?: string[]
   standoutCharacters?: string[]
   deepRecap?: BookArcDeepRecap
+  rating?: number | null
   tier: ArcTier
   note: string
 }
 
 const TIER_ORDER: Exclude<ArcTier, 'unranked'>[] = ['S', 'A', 'B', 'C', 'D']
+const RATING_STEPS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10] as const
 
 const TIER_STYLES: Record<ArcTier, string> = {
   S: 'border-amber-300/60 bg-amber-400/20 text-amber-100',
@@ -59,6 +63,92 @@ const TIER_STYLES: Record<ArcTier, string> = {
   C: 'border-zinc-400/40 bg-zinc-500/20 text-zinc-200',
   D: 'border-rose-400/40 bg-rose-500/20 text-rose-100',
   unranked: 'border-white/10 bg-black/40 text-zinc-400',
+}
+
+const TIER_BAR_COLORS: Record<ArcTier, string> = {
+  S: 'bg-amber-300',
+  A: 'bg-emerald-400',
+  B: 'bg-sky-400',
+  C: 'bg-zinc-400',
+  D: 'bg-rose-400',
+  unranked: 'bg-white/10',
+}
+
+function clampRating(n: number): number {
+  return Math.round(Math.max(0, Math.min(10, n)) * 2) / 2
+}
+
+function ratingToTier(rating: number | null | undefined): ArcTier {
+  if (typeof rating !== 'number' || Number.isNaN(rating)) return 'unranked'
+  if (rating >= 9.0) return 'S'
+  if (rating >= 7.5) return 'A'
+  if (rating >= 6.0) return 'B'
+  if (rating >= 4.0) return 'C'
+  return 'D'
+}
+
+function tierToDefaultRating(tier: ArcTier): number | null {
+  switch (tier) {
+    case 'S':
+      return 9.5
+    case 'A':
+      return 8.5
+    case 'B':
+      return 7.0
+    case 'C':
+      return 5.0
+    case 'D':
+      return 3.0
+    default:
+      return null
+  }
+}
+
+function normalizeArcs(raw: ArcRankingEntry[]): ArcRankingEntry[] {
+  return raw.map((arc) => {
+    let rating: number | null = null
+    if (typeof arc.rating === 'number' && !Number.isNaN(arc.rating)) {
+      rating = clampRating(arc.rating)
+    } else if (arc.tier && arc.tier !== 'unranked') {
+      rating = tierToDefaultRating(arc.tier)
+    }
+    return {
+      ...arc,
+      rating,
+      tier: ratingToTier(rating),
+    }
+  })
+}
+
+function computeOverallBookRating(arcs: ArcRankingEntry[]) {
+  const rated = arcs.filter(
+    (a): a is ArcRankingEntry & { rating: number } =>
+      typeof a.rating === 'number' && !Number.isNaN(a.rating),
+  )
+  if (rated.length === 0) {
+    return {
+      average: null as number | null,
+      ratedCount: 0,
+      tier: 'unranked' as ArcTier,
+      highest: null as (ArcRankingEntry & { rating: number }) | null,
+      lowest: null as (ArcRankingEntry & { rating: number }) | null,
+    }
+  }
+  const sum = rated.reduce((acc, a) => acc + a.rating, 0)
+  const average = Math.round((sum / rated.length) * 10) / 10
+  let highest = rated[0]
+  let lowest = rated[0]
+  for (const a of rated) {
+    if (a.rating > highest.rating) highest = a
+    if (a.rating < lowest.rating) lowest = a
+  }
+  return {
+    average,
+    ratedCount: rated.length,
+    tier: ratingToTier(average),
+    highest,
+    lowest,
+  }
 }
 
 function safeParseJson<T>(raw: unknown, fallback: T): T {
@@ -97,16 +187,18 @@ export function BookActivityPanel({ book, onUpdateBook }: BookActivityPanelProps
   const [detailLevel, setDetailLevel] = useState<'chapters' | 'arcs'>('chapters')
   const [deepRecapLoadingId, setDeepRecapLoadingId] = useState<string | null>(null)
   const [arcs, setArcs] = useState<ArcRankingEntry[]>(() =>
-    safeParseJson<ArcRankingEntry[]>(book.metadata.arcRankingsJson, []),
+    normalizeArcs(safeParseJson<ArcRankingEntry[]>(book.metadata.arcRankingsJson, [])),
   )
 
   useEffect(() => {
     setReflections(safeParseJson<ReflectionEntry[]>(book.metadata.reflectionsJson, []))
-    setArcs(safeParseJson<ArcRankingEntry[]>(book.metadata.arcRankingsJson, []))
+    setArcs(normalizeArcs(safeParseJson<ArcRankingEntry[]>(book.metadata.arcRankingsJson, [])))
     setQuestions([])
     setAnswers({})
     setSpoilerNote('')
   }, [book.id])
+
+  const overallStats = computeOverallBookRating(arcs)
 
   const quizBestScore =
     typeof book.metadata.quizBestScore === 'number' ? book.metadata.quizBestScore : null
@@ -210,12 +302,21 @@ export function BookActivityPanel({ book, onUpdateBook }: BookActivityPanelProps
   }
 
   const persistArcs = (next: ArcRankingEntry[]) => {
-    setArcs(next)
+    const normalized = normalizeArcs(next)
+    const stats = computeOverallBookRating(normalized)
+    setArcs(normalized)
+    const nextMetadata: MediaItem['metadata'] = {
+      ...book.metadata,
+      arcRankingsJson: JSON.stringify(normalized),
+      ratedArcCount: stats.ratedCount,
+    }
+    if (stats.average !== null) {
+      nextMetadata.overallRating = stats.average
+    } else {
+      delete nextMetadata.overallRating
+    }
     onUpdateBook(book.id, {
-      metadata: {
-        ...book.metadata,
-        arcRankingsJson: JSON.stringify(next),
-      },
+      metadata: nextMetadata,
     })
   }
 
@@ -235,6 +336,12 @@ export function BookActivityPanel({ book, onUpdateBook }: BookActivityPanelProps
       const existingByName = new Map(arcs.map((a) => [a.name.toLowerCase(), a]))
       const merged: ArcRankingEntry[] = res.arcs.map((a) => {
         const prev = existingByName.get(a.name.toLowerCase())
+        const preservedRating =
+          typeof prev?.rating === 'number' && !Number.isNaN(prev.rating)
+            ? clampRating(prev.rating)
+            : prev?.tier && prev.tier !== 'unranked'
+              ? tierToDefaultRating(prev.tier)
+              : null
         return {
           id: a.id || `arc_${Math.random().toString(36).slice(2, 8)}`,
           name: a.name,
@@ -243,7 +350,8 @@ export function BookActivityPanel({ book, onUpdateBook }: BookActivityPanelProps
           keyMoments: Array.isArray(a.keyMoments) ? a.keyMoments : undefined,
           standoutCharacters: Array.isArray(a.standoutCharacters) ? a.standoutCharacters : undefined,
           deepRecap: prev?.deepRecap,
-          tier: prev?.tier ?? 'unranked',
+          rating: preservedRating,
+          tier: ratingToTier(preservedRating),
           note: prev?.note ?? '',
         }
       })
@@ -293,6 +401,7 @@ export function BookActivityPanel({ book, onUpdateBook }: BookActivityPanelProps
         name,
         timeframe: 'Custom',
         summary: 'Added by you.',
+        rating: null,
         tier: 'unranked',
         note: '',
       },
@@ -300,8 +409,15 @@ export function BookActivityPanel({ book, onUpdateBook }: BookActivityPanelProps
     setCustomArcName('')
   }
 
-  const handleSetArcTier = (id: string, tier: ArcTier) => {
-    persistArcs(arcs.map((a) => (a.id === id ? { ...a, tier } : a)))
+  const handleSetArcRating = (id: string, rating: number | null) => {
+    const normalizedRating = rating === null ? null : clampRating(rating)
+    persistArcs(
+      arcs.map((a) =>
+        a.id === id
+          ? { ...a, rating: normalizedRating, tier: ratingToTier(normalizedRating) }
+          : a,
+      ),
+    )
   }
 
   const handleSetArcNote = (id: string, note: string) => {
@@ -338,6 +454,12 @@ export function BookActivityPanel({ book, onUpdateBook }: BookActivityPanelProps
         {tab === 'quiz' && quizBestScore !== null && (
           <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-300/30 bg-amber-400/10 px-3 py-1 text-[11px] font-medium text-amber-100">
             <Trophy className="h-3.5 w-3.5 text-amber-300" /> Best: {quizBestScore} / 4
+          </span>
+        )}
+        {tab === 'arcs' && overallStats.average !== null && (
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-300/40 bg-amber-400/15 px-3.5 py-1 font-mono-num text-xs font-bold text-amber-100">
+            <Star className="h-3.5 w-3.5 fill-amber-300 text-amber-300" />{' '}
+            {overallStats.average.toFixed(1)} / 10
           </span>
         )}
       </div>
@@ -673,19 +795,109 @@ export function BookActivityPanel({ book, onUpdateBook }: BookActivityPanelProps
             </p>
           )}
 
+          {/* Overall Book Rating Banner (Driven by 0–10 Arc Scores) */}
+          {arcs.length > 0 && (
+            <div className="glass-card space-y-4 rounded-3xl border-amber-300/25 bg-gradient-to-br from-amber-500/[0.07] via-black/40 to-emerald-500/[0.05] p-5">
+              <div className="flex flex-wrap items-center justify-between gap-4">
+                <div>
+                  <p className="text-[10px] font-semibold uppercase tracking-[0.2em] text-amber-200/80">
+                    Final Book Rating (Average of Rated Arcs)
+                  </p>
+                  <div className="mt-1.5 flex flex-wrap items-baseline gap-2.5">
+                    <span className="inline-flex items-center gap-2 font-mono-num text-4xl font-bold text-white">
+                      <Star className="h-7 w-7 fill-amber-300 text-amber-300" />
+                      {overallStats.average !== null ? overallStats.average.toFixed(1) : '—'}
+                      <span className="text-lg font-medium text-zinc-400">/ 10</span>
+                    </span>
+                    {overallStats.average !== null && (
+                      <span
+                        className={`rounded-full border px-3 py-0.5 text-xs font-bold ${TIER_STYLES[overallStats.tier]}`}
+                      >
+                        Tier {overallStats.tier}
+                      </span>
+                    )}
+                    <span className="rounded-full border border-white/10 bg-black/45 px-2.5 py-0.5 font-mono-num text-[11px] text-zinc-300">
+                      {overallStats.ratedCount} / {arcs.length} arcs rated
+                    </span>
+                  </div>
+                </div>
+
+                {overallStats.highest && (
+                  <div className="flex flex-wrap gap-2 text-[11px]">
+                    <div className="rounded-2xl border border-amber-300/30 bg-black/45 px-3 py-2">
+                      <span className="block text-[9px] font-semibold uppercase tracking-[0.14em] text-amber-300">
+                        Peak Arc
+                      </span>
+                      <span className="font-medium text-white">
+                        {overallStats.highest.name}
+                      </span>
+                      <span className="ml-1.5 font-mono-num font-bold text-amber-200">
+                        {overallStats.highest.rating.toFixed(1)}
+                      </span>
+                    </div>
+                    {overallStats.ratedCount >= 2 && overallStats.lowest && (
+                      <div className="rounded-2xl border border-white/10 bg-black/45 px-3 py-2">
+                        <span className="block text-[9px] font-semibold uppercase tracking-[0.14em] text-zinc-400">
+                          Lowest Arc
+                        </span>
+                        <span className="font-medium text-zinc-200">
+                          {overallStats.lowest.name}
+                        </span>
+                        <span className="ml-1.5 font-mono-num font-bold text-zinc-300">
+                          {overallStats.lowest.rating.toFixed(1)}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* Arc Rating Curve Bar Strip */}
+              <div>
+                <div className="flex h-11 items-end gap-1 rounded-2xl border border-white/[0.06] bg-black/40 px-2.5 py-2">
+                  {arcs.map((arc, i) => {
+                    const hasScore = typeof arc.rating === 'number'
+                    const pctHeight = hasScore
+                      ? Math.max(12, Math.round((arc.rating! / 10) * 100))
+                      : 12
+                    return (
+                      <div
+                        key={arc.id}
+                        title={`${i + 1}. ${arc.name} — ${hasScore ? `${arc.rating!.toFixed(1)} / 10` : 'Unrated'}`}
+                        className="flex h-full flex-1 items-end"
+                      >
+                        <div
+                          className={`w-full rounded-t-sm transition-all duration-300 ${TIER_BAR_COLORS[arc.tier]}`}
+                          style={{ height: `${pctHeight}%` }}
+                        />
+                      </div>
+                    )
+                  })}
+                </div>
+                <p className="mt-1.5 text-[10px] text-zinc-400">
+                  {overallStats.average !== null
+                    ? 'Arc pacing curve from start to finish — this average automatically saves as your book’s final rating on the shelf.'
+                    : 'Rate any chapter or arc from 0 to 10 below to automatically calculate this book’s final rating.'}
+                </p>
+              </div>
+            </div>
+          )}
+
           {/* Live S-to-D Summary Board */}
           {arcs.length > 0 && (
             <div className="glass-card space-y-2 rounded-3xl p-4">
               <div className="flex items-center justify-between gap-2">
                 <p className="text-[10px] font-semibold uppercase tracking-[0.18em] text-zinc-400">
-                  Your Tier Board
+                  Your Tier Board (Auto-Derived From 0–10 Scores)
                 </p>
                 <span className="font-mono-num text-[11px] font-semibold text-emerald-300">
-                  {arcs.filter((a) => a.tier !== 'unranked').length} / {arcs.length} ranked
+                  {overallStats.ratedCount} / {arcs.length} rated
                 </span>
               </div>
               {TIER_ORDER.map((tier) => {
-                const items = arcs.filter((a) => a.tier === tier)
+                const items = arcs
+                  .filter((a) => a.tier === tier)
+                  .sort((a, b) => (b.rating ?? 0) - (a.rating ?? 0))
                 if (items.length === 0) return null
                 return (
                   <div key={tier} className="flex items-start gap-2.5">
@@ -701,15 +913,20 @@ export function BookActivityPanel({ book, onUpdateBook }: BookActivityPanelProps
                           className="rounded-full border border-white/10 bg-black/50 px-3 py-1 text-[11px] text-zinc-100"
                         >
                           {a.name}
+                          {typeof a.rating === 'number' && (
+                            <span className="ml-1.5 font-mono-num font-bold text-amber-200">
+                              {a.rating.toFixed(1)}
+                            </span>
+                          )}
                         </span>
                       ))}
                     </div>
                   </div>
                 )
               })}
-              {arcs.every((a) => a.tier === 'unranked') && (
+              {overallStats.ratedCount === 0 && (
                 <p className="text-[11px] text-zinc-500">
-                  Tap S, A, B, C, or D on any chapter below to start filling your tier board.
+                  Tap 0–10 on any chapter or arc below to build your tier board and compute the final book rating.
                 </p>
               )}
             </div>
@@ -776,27 +993,24 @@ export function BookActivityPanel({ book, onUpdateBook }: BookActivityPanelProps
                     </div>
 
                     <div className="flex shrink-0 flex-col items-end gap-2">
-                      <div className="flex items-center gap-1">
-                        {TIER_ORDER.map((tier) => (
-                          <button
-                            key={tier}
-                            type="button"
-                            onClick={() =>
-                              handleSetArcTier(arc.id, arc.tier === tier ? 'unranked' : tier)
-                            }
-                            className={`h-8 w-8 rounded-lg border text-xs font-bold transition ${
-                              arc.tier === tier
-                                ? TIER_STYLES[tier]
-                                : 'border-white/10 bg-black/40 text-zinc-500 hover:text-white'
-                            }`}
+                      <div className="flex items-center gap-1.5">
+                        {typeof arc.rating === 'number' ? (
+                          <span
+                            className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 font-mono-num text-xs font-bold ${TIER_STYLES[arc.tier]}`}
                           >
-                            {tier}
-                          </button>
-                        ))}
+                            <Star className="h-3.5 w-3.5 fill-current" />
+                            {arc.rating.toFixed(1)} / 10 · {arc.tier}
+                          </span>
+                        ) : (
+                          <span className="rounded-full border border-white/10 bg-black/40 px-3 py-1 text-[11px] text-zinc-500">
+                            Unrated
+                          </span>
+                        )}
                         <button
                           type="button"
                           onClick={() => persistArcs(arcs.filter((a) => a.id !== arc.id))}
-                          className="ml-1 rounded-lg p-1.5 text-zinc-500 hover:text-rose-400"
+                          className="rounded-lg p-1.5 text-zinc-500 hover:text-rose-400"
+                          title="Remove arc"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>
@@ -818,6 +1032,68 @@ export function BookActivityPanel({ book, onUpdateBook }: BookActivityPanelProps
                           </>
                         )}
                       </button>
+                    </div>
+                  </div>
+
+                  {/* Interactive 0–10 Rating Bar */}
+                  <div className="mt-3.5 rounded-2xl border border-white/[0.07] bg-black/35 p-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[10px] font-semibold uppercase tracking-[0.16em] text-zinc-400">
+                        Rate This Arc (0–10)
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        {typeof arc.rating === 'number' && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => handleSetArcRating(arc.id, (arc.rating ?? 0) - 0.5)}
+                              disabled={arc.rating <= 0}
+                              className="rounded-lg border border-white/10 bg-black/50 px-2 py-0.5 font-mono-num text-[10px] font-semibold text-zinc-200 hover:bg-white/10 disabled:opacity-40"
+                            >
+                              -0.5
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleSetArcRating(arc.id, (arc.rating ?? 0) + 0.5)}
+                              disabled={arc.rating >= 10}
+                              className="rounded-lg border border-white/10 bg-black/50 px-2 py-0.5 font-mono-num text-[10px] font-semibold text-zinc-200 hover:bg-white/10 disabled:opacity-40"
+                            >
+                              +0.5
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleSetArcRating(arc.id, null)}
+                              title="Clear rating"
+                              className="inline-flex items-center gap-0.5 rounded-lg border border-white/10 bg-black/50 px-2 py-0.5 text-[10px] text-zinc-400 hover:text-rose-300"
+                            >
+                              <X className="h-3 w-3" /> Clear
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                    <div className="mt-2 flex flex-wrap gap-1">
+                      {RATING_STEPS.map((score) => {
+                        const isExact = arc.rating === score
+                        const isHalfAbove = arc.rating === score + 0.5
+                        const btnTier = ratingToTier(score)
+                        return (
+                          <button
+                            key={score}
+                            type="button"
+                            onClick={() => handleSetArcRating(arc.id, score)}
+                            className={`h-8 min-w-[30px] flex-1 rounded-lg border font-mono-num text-xs font-bold transition ${
+                              isExact
+                                ? TIER_STYLES[btnTier]
+                                : isHalfAbove
+                                  ? `${TIER_STYLES[btnTier]} opacity-80 ring-1 ring-amber-300/40`
+                                  : 'border-white/10 bg-black/45 text-zinc-400 hover:border-white/25 hover:text-white'
+                            }`}
+                          >
+                            {score}
+                          </button>
+                        )
+                      })}
                     </div>
                   </div>
 

@@ -21,6 +21,7 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
+import android.widget.Toast;
 
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
@@ -62,6 +63,7 @@ public class SanctuaryEmbedPlugin extends Plugin {
     public static final String KEY_ENABLED = "gatekeeper_enabled";
     public static final String KEY_BLOCKED = "blocked_packages";
     public static final String KEY_VAULT_LOCKED = "vault_locked";
+    public static final String KEY_BLOCK_DOWNLOADS = "block_downloads";
 
     private static final String MOBILE_CHROME_UA =
             "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.6778.135 Mobile Safari/537.36";
@@ -312,12 +314,38 @@ public class SanctuaryEmbedPlugin extends Plugin {
                             exitFullscreenOnUi();
                         }
                     });
+                    wv.setDownloadListener((url, userAgent, contentDisposition, mimetype, contentLength) -> {
+                        SharedPreferences prefs = activity.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+                        boolean blockDownloads = prefs.getBoolean(KEY_BLOCK_DOWNLOADS, false);
+                        if (blockDownloads) {
+                            activity.runOnUiThread(() -> Toast.makeText(
+                                    activity,
+                                    "Downloads are paused inside Sanctuary Guard.",
+                                    Toast.LENGTH_SHORT
+                            ).show());
+                        }
+                    });
                     wv.setWebViewClient(new WebViewClient() {
                         @Override
                         public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                             Uri u = request.getUrl();
                             String scheme = u.getScheme() != null ? u.getScheme().toLowerCase(Locale.ROOT) : "";
                             if ("https".equals(scheme) || "http".equals(scheme)) {
+                                SharedPreferences prefs = activity.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+                                boolean blockDownloads = prefs.getBoolean(KEY_BLOCK_DOWNLOADS, false);
+                                if (blockDownloads) {
+                                    String host = u.getHost() != null ? u.getHost().toLowerCase(Locale.ROOT) : "";
+                                    String path = u.getPath() != null ? u.getPath().toLowerCase(Locale.ROOT) : "";
+                                    if ((host.equals("play.google.com") && path.startsWith("/store/apps"))
+                                            || path.endsWith(".apk")) {
+                                        activity.runOnUiThread(() -> Toast.makeText(
+                                                activity,
+                                                "App downloads are paused inside Sanctuary Guard.",
+                                                Toast.LENGTH_SHORT
+                                        ).show());
+                                        return true;
+                                    }
+                                }
                                 return false;
                             }
                             // Block external intent:// / vnd.youtube:// / snssdk:// escapes so user stays inside Sanctuary!
@@ -709,8 +737,9 @@ public class SanctuaryEmbedPlugin extends Plugin {
         Context ctx = getContext();
         SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
         boolean serviceActive = isAccessibilityServiceEnabled(ctx);
-        boolean enabled = prefs.getBoolean(KEY_ENABLED, true);
+        boolean enabled = prefs.getBoolean(KEY_ENABLED, false);
         boolean vaultLocked = prefs.getBoolean(KEY_VAULT_LOCKED, false);
+        boolean blockDownloads = prefs.getBoolean(KEY_BLOCK_DOWNLOADS, false);
         Set<String> blocked = prefs.getStringSet(KEY_BLOCKED, defaultBlockedPackages());
 
         JSArray pkgArr = new JSArray();
@@ -722,6 +751,7 @@ public class SanctuaryEmbedPlugin extends Plugin {
         out.put("serviceActive", serviceActive);
         out.put("enabled", enabled);
         out.put("vaultLocked", vaultLocked);
+        out.put("blockDownloads", blockDownloads);
         out.put("blockedPackages", pkgArr);
         call.resolve(out);
     }
@@ -733,10 +763,13 @@ public class SanctuaryEmbedPlugin extends Plugin {
         SharedPreferences.Editor editor = prefs.edit();
 
         if (call.getData().has("enabled")) {
-            editor.putBoolean(KEY_ENABLED, Boolean.TRUE.equals(call.getBoolean("enabled", true)));
+            editor.putBoolean(KEY_ENABLED, Boolean.TRUE.equals(call.getBoolean("enabled", false)));
         }
         if (call.getData().has("vaultLocked")) {
             editor.putBoolean(KEY_VAULT_LOCKED, Boolean.TRUE.equals(call.getBoolean("vaultLocked", false)));
+        }
+        if (call.getData().has("blockDownloads")) {
+            editor.putBoolean(KEY_BLOCK_DOWNLOADS, Boolean.TRUE.equals(call.getBoolean("blockDownloads", false)));
         }
         if (call.getData().has("blockedPackages")) {
             try {
@@ -744,13 +777,30 @@ public class SanctuaryEmbedPlugin extends Plugin {
                 Set<String> set = new HashSet<>();
                 for (int i = 0; i < arr.length(); i++) {
                     String pkg = arr.getString(i);
-                    if (pkg != null && !pkg.trim().isEmpty()) set.add(pkg.trim());
+                    if (pkg != null && !pkg.trim().isEmpty()) {
+                        String clean = pkg.trim();
+                        if (!SanctuaryGatekeeperService.isSystemSafePackage(clean)
+                                && !clean.equals(ctx.getPackageName())) {
+                            set.add(clean);
+                        }
+                    }
                 }
                 editor.putStringSet(KEY_BLOCKED, set);
             } catch (Exception ignored) {
             }
         }
         editor.apply();
+        getGatekeeperStatus(call);
+    }
+
+    @PluginMethod
+    public void restoreNormalMode(PluginCall call) {
+        Context ctx = getContext();
+        SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        prefs.edit()
+                .putBoolean(KEY_ENABLED, false)
+                .putBoolean(KEY_BLOCK_DOWNLOADS, false)
+                .apply();
         getGatekeeperStatus(call);
     }
 

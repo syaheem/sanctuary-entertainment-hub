@@ -22,7 +22,16 @@ export interface AndroidGatekeeperStatus {
   serviceActive: boolean
   enabled: boolean
   vaultLocked: boolean
+  blockDownloads?: boolean
   blockedPackages: string[]
+}
+
+export interface PcGuardStatus {
+  enabled: boolean
+  blockedProcesses: string[]
+  lastBlocked: string | null
+  lastBlockedAt: number | null
+  totalBlocks: number
 }
 
 interface SanctuaryEmbedPluginInterface {
@@ -49,7 +58,9 @@ interface SanctuaryEmbedPluginInterface {
     enabled?: boolean
     blockedPackages?: string[]
     vaultLocked?: boolean
+    blockDownloads?: boolean
   }): Promise<AndroidGatekeeperStatus>
+  restoreNormalMode(): Promise<AndroidGatekeeperStatus>
   openAccessibilitySettings(): Promise<void>
 }
 
@@ -193,6 +204,7 @@ export async function setAndroidGatekeeperConfig(patch: {
   enabled?: boolean
   blockedPackages?: string[]
   vaultLocked?: boolean
+  blockDownloads?: boolean
 }): Promise<AndroidGatekeeperStatus | null> {
   if (!isCapacitorAndroid()) return null
   try {
@@ -202,7 +214,49 @@ export async function setAndroidGatekeeperConfig(patch: {
   }
 }
 
+export async function restoreAndroidNormalMode(): Promise<AndroidGatekeeperStatus | null> {
+  if (!isCapacitorAndroid()) return null
+  try {
+    return await SanctuaryEmbed.restoreNormalMode()
+  } catch {
+    return null
+  }
+}
+
 export async function openAndroidAccessibilitySettings(): Promise<void> {
   if (!isCapacitorAndroid()) return
   await SanctuaryEmbed.openAccessibilitySettings()
+}
+
+export async function getPcGuardStatus(): Promise<PcGuardStatus | null> {
+  if (!isTauriDesktop()) return null
+  try {
+    return await invoke<PcGuardStatus>('get_pc_guard_status')
+  } catch {
+    return null
+  }
+}
+
+export async function setPcGuardConfig(patch: {
+  enabled?: boolean
+  blockedProcesses?: string[]
+}): Promise<PcGuardStatus | null> {
+  if (!isTauriDesktop()) return null
+  try {
+    return await invoke<PcGuardStatus>('set_pc_guard_config', {
+      enabled: patch.enabled,
+      blockedProcesses: patch.blockedProcesses,
+    })
+  } catch {
+    return null
+  }
+}
+
+export async function restorePcNormalMode(): Promise<PcGuardStatus | null> {
+  if (!isTauriDesktop()) return null
+  try {
+    return await invoke<PcGuardStatus>('restore_pc_normal')
+  } catch {
+    return null
+  }
 }

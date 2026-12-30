@@ -1,8 +1,10 @@
 use std::net::{SocketAddr, TcpStream};
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use serde::{Deserialize, Serialize};
 use tauri::{
     webview::WebviewBuilder,
     window::WindowBuilder,
@@ -27,6 +29,245 @@ struct EmbedLayoutInner {
 
 #[derive(Clone, Default)]
 struct EmbedLayoutState(Arc<Mutex<EmbedLayoutInner>>);
+
+const SYSTEM_PROTECTED_EXES: &[&str] = &[
+    "explorer.exe",
+    "dwm.exe",
+    "csrss.exe",
+    "winlogon.exe",
+    "wininit.exe",
+    "lsass.exe",
+    "services.exe",
+    "svchost.exe",
+    "smss.exe",
+    "system",
+    "registry",
+    "taskmgr.exe",
+    "cmd.exe",
+    "powershell.exe",
+    "pwsh.exe",
+    "conhost.exe",
+    "windowsterminal.exe",
+    "sanctuary-desktop.exe",
+    "node.exe",
+    "code.exe",
+    "antigravity.exe",
+    "msedgewebview2.exe",
+    "systemsettings.exe",
+    "applicationframehost.exe",
+    "control.exe",
+    "mmc.exe",
+    "regedit.exe",
+    "searchhost.exe",
+    "startmenuexperiencehost.exe",
+    "shellexperiencehost.exe",
+];
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PcGuardStatus {
+    enabled: bool,
+    blocked_processes: Vec<String>,
+    last_blocked: Option<String>,
+    last_blocked_at: Option<u64>,
+    total_blocks: u32,
+}
+
+struct PcGuardInner {
+    enabled: bool,
+    blocked_processes: Vec<String>,
+    last_blocked: Option<String>,
+    last_blocked_at: Option<u64>,
+    total_blocks: u32,
+}
+
+impl Default for PcGuardInner {
+    fn default() -> Self {
+        Self {
+            enabled: false, // Safe default: never intercepts anything until user turns it ON
+            blocked_processes: Vec::new(),
+            last_blocked: None,
+            last_blocked_at: None,
+            total_blocks: 0,
+        }
+    }
+}
+
+impl PcGuardInner {
+    fn to_status(&self) -> PcGuardStatus {
+        PcGuardStatus {
+            enabled: self.enabled,
+            blocked_processes: self.blocked_processes.clone(),
+            last_blocked: self.last_blocked.clone(),
+            last_blocked_at: self.last_blocked_at,
+            total_blocks: self.total_blocks,
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+struct PcGuardState(Arc<Mutex<PcGuardInner>>);
+
+fn sanitize_exe_list(raw: Vec<String>) -> Vec<String> {
+    let mut out = Vec::new();
+    for item in raw {
+        let trimmed = item.trim().to_lowercase();
+        // Strip any directory paths just in case
+        let base = trimmed
+            .rsplit(|c| c == '\\' || c == '/')
+            .next()
+            .unwrap_or(&trimmed)
+            .trim();
+        if base.is_empty() {
+            continue;
+        }
+        let exe = if base.ends_with(".exe") {
+            base.to_string()
+        } else {
+            format!("{base}.exe")
+        };
+        if !exe
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-')
+        {
+            continue;
+        }
+        if SYSTEM_PROTECTED_EXES.contains(&exe.as_str()) {
+            continue;
+        }
+        if !out.contains(&exe) {
+            out.push(exe);
+        }
+    }
+    out
+}
+
+#[cfg(windows)]
+fn list_running_exes() -> Vec<String> {
+    let mut cmd = Command::new("tasklist.exe");
+    cmd.args(["/FO", "CSV", "/NH"]);
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    let Ok(output) = cmd.output() else {
+        return Vec::new();
+    };
+    let text = String::from_utf8_lossy(&output.stdout);
+    let mut exes = Vec::new();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix('"') {
+            if let Some(end_quote) = rest.find('"') {
+                let name = rest[..end_quote].to_lowercase();
+                if !name.is_empty() {
+                    exes.push(name);
+                }
+            }
+        }
+    }
+    exes
+}
+
+#[cfg(windows)]
+fn kill_exe_by_image_name(exe: &str) {
+    if SYSTEM_PROTECTED_EXES.contains(&exe) {
+        return;
+    }
+    let mut cmd = Command::new("taskkill.exe");
+    cmd.args(["/IM", exe, "/F"]);
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    let _ = cmd.output();
+}
+
+fn spawn_pc_guard_thread(app: AppHandle, guard: PcGuardState, stop_flag: Arc<AtomicBool>) {
+    std::thread::spawn(move || {
+        while !stop_flag.load(Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_millis(2500));
+            if stop_flag.load(Ordering::Relaxed) {
+                break;
+            }
+            let (enabled, targets) = {
+                let Ok(inner) = guard.0.lock() else {
+                    continue;
+                };
+                if !inner.enabled || inner.blocked_processes.is_empty() {
+                    continue;
+                }
+                (inner.enabled, inner.blocked_processes.clone())
+            };
+            if !enabled {
+                continue;
+            }
+
+            #[cfg(windows)]
+            {
+                let running = list_running_exes();
+                let mut blocked_any: Option<String> = None;
+                for target in &targets {
+                    if SYSTEM_PROTECTED_EXES.contains(&target.as_str()) {
+                        continue;
+                    }
+                    if running.iter().any(|r| r == target) {
+                        kill_exe_by_image_name(target);
+                        blocked_any = Some(target.clone());
+                    }
+                }
+                if let Some(exe_name) = blocked_any {
+                    let now_ms = SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .map(|d| d.as_millis() as u64)
+                        .unwrap_or(0);
+                    if let Ok(mut inner) = guard.0.lock() {
+                        inner.last_blocked = Some(exe_name);
+                        inner.last_blocked_at = Some(now_ms);
+                        inner.total_blocks = inner.total_blocks.saturating_add(1);
+                    }
+                    if let Some(win) = app.get_window(MAIN_WINDOW_LABEL) {
+                        let _ = win.unminimize();
+                        let _ = win.show();
+                        let _ = win.set_focus();
+                    }
+                }
+            }
+        }
+    });
+}
+
+#[tauri::command]
+fn get_pc_guard_status(guard: State<'_, PcGuardState>) -> PcGuardStatus {
+    guard
+        .0
+        .lock()
+        .map(|g| g.to_status())
+        .unwrap_or_else(|_| PcGuardInner::default().to_status())
+}
+
+#[tauri::command]
+fn set_pc_guard_config(
+    guard: State<'_, PcGuardState>,
+    enabled: Option<bool>,
+    blocked_processes: Option<Vec<String>>,
+) -> PcGuardStatus {
+    if let Ok(mut inner) = guard.0.lock() {
+        if let Some(list) = blocked_processes {
+            inner.blocked_processes = sanitize_exe_list(list);
+        }
+        if let Some(flag) = enabled {
+            inner.enabled = flag;
+        }
+        inner.to_status()
+    } else {
+        PcGuardInner::default().to_status()
+    }
+}
+
+#[tauri::command]
+fn restore_pc_normal(guard: State<'_, PcGuardState>) -> PcGuardStatus {
+    if let Ok(mut inner) = guard.0.lock() {
+        inner.enabled = false;
+        inner.to_status()
+    } else {
+        PcGuardInner::default().to_status()
+    }
+}
 
 #[cfg(windows)]
 fn attach_embedded_fullscreen_handler(wv: &tauri::Webview, app: AppHandle, layout: EmbedLayoutState) {
@@ -359,10 +600,20 @@ async fn get_embedded_site_url(app: AppHandle) -> Result<Option<String>, String>
 pub fn run() {
     let layout_state = EmbedLayoutState::default();
     let layout_for_events = layout_state.clone();
+    let guard_state = PcGuardState::default();
+    let guard_for_thread = guard_state.clone();
+    let guard_stop_flag = Arc::new(AtomicBool::new(false));
+    let guard_stop_for_events = Arc::clone(&guard_stop_flag);
     tauri::Builder::default()
         .manage(layout_state)
+        .manage(guard_state)
         .setup(move |app| {
             let owned_server_pid = Arc::new(Mutex::new(ensure_dev_server()));
+            spawn_pc_guard_thread(
+                app.handle().clone(),
+                guard_for_thread.clone(),
+                Arc::clone(&guard_stop_flag),
+            );
 
             let window = WindowBuilder::new(app, MAIN_WINDOW_LABEL)
                 .title("Sanctuary — Entertainment Hub")
@@ -406,6 +657,7 @@ pub fn run() {
                     }
                 }
                 WindowEvent::Destroyed => {
+                    guard_stop_for_events.store(true, Ordering::Relaxed);
                     if let Ok(mut guard) = server_pid_for_events.lock() {
                         if let Some(pid) = guard.take() {
                             kill_process_tree(pid);
@@ -421,7 +673,10 @@ pub fn run() {
             mount_embedded_site,
             resize_embedded_site,
             unmount_embedded_site,
-            get_embedded_site_url
+            get_embedded_site_url,
+            get_pc_guard_status,
+            set_pc_guard_config,
+            restore_pc_normal
         ])
         .run(tauri::generate_context!())
         .expect("error while running Sanctuary Desktop");
