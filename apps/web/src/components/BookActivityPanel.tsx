@@ -16,7 +16,9 @@ import type { MediaItem } from '../types'
 import {
   discoverBookArcs,
   generateBookQuiz,
+  getArcDeepRecap,
   getReflectionFeedback,
+  type BookArcDeepRecap,
   type BookQuizQuestion,
 } from '../lib/bookAi'
 
@@ -41,6 +43,9 @@ interface ArcRankingEntry {
   name: string
   timeframe: string
   summary: string
+  keyMoments?: string[]
+  standoutCharacters?: string[]
+  deepRecap?: BookArcDeepRecap
   tier: ArcTier
   note: string
 }
@@ -88,6 +93,9 @@ export function BookActivityPanel({ book, onUpdateBook }: BookActivityPanelProps
   const [arcsLoading, setArcsLoading] = useState(false)
   const [arcsError, setArcsError] = useState<string | null>(null)
   const [customArcName, setCustomArcName] = useState('')
+  const [includeSpoilers, setIncludeSpoilers] = useState(true)
+  const [detailLevel, setDetailLevel] = useState<'chapters' | 'arcs'>('chapters')
+  const [deepRecapLoadingId, setDeepRecapLoadingId] = useState<string | null>(null)
   const [arcs, setArcs] = useState<ArcRankingEntry[]>(() =>
     safeParseJson<ArcRankingEntry[]>(book.metadata.arcRankingsJson, []),
   )
@@ -219,6 +227,10 @@ export function BookActivityPanel({ book, onUpdateBook }: BookActivityPanelProps
         title: book.title,
         author: book.subtitle,
         subjects: typeof book.metadata.subjects === 'string' ? book.metadata.subjects : '',
+        includeSpoilers,
+        detailLevel,
+        currentPage: book.progressCurrent,
+        totalPages,
       })
       const existingByName = new Map(arcs.map((a) => [a.name.toLowerCase(), a]))
       const merged: ArcRankingEntry[] = res.arcs.map((a) => {
@@ -228,6 +240,9 @@ export function BookActivityPanel({ book, onUpdateBook }: BookActivityPanelProps
           name: a.name,
           timeframe: a.timeframe,
           summary: a.summary,
+          keyMoments: Array.isArray(a.keyMoments) ? a.keyMoments : undefined,
+          standoutCharacters: Array.isArray(a.standoutCharacters) ? a.standoutCharacters : undefined,
+          deepRecap: prev?.deepRecap,
           tier: prev?.tier ?? 'unranked',
           note: prev?.note ?? '',
         }
@@ -238,6 +253,33 @@ export function BookActivityPanel({ book, onUpdateBook }: BookActivityPanelProps
     } finally {
       setArcsLoading(false)
     }
+  }
+
+  const handleExplainDeeper = async (arc: ArcRankingEntry) => {
+    setDeepRecapLoadingId(arc.id)
+    setArcsError(null)
+    try {
+      const deep = await getArcDeepRecap({
+        title: book.title,
+        author: book.subtitle,
+        arcName: arc.name,
+        timeframe: arc.timeframe,
+        summary: arc.summary,
+        includeSpoilers,
+      })
+      persistArcs(arcs.map((a) => (a.id === arc.id ? { ...a, deepRecap: deep } : a)))
+    } catch (err) {
+      setArcsError(err instanceof Error ? err.message : 'Could not load deeper recap.')
+    } finally {
+      setDeepRecapLoadingId(null)
+    }
+  }
+
+  const handleMarkBookFinished = () => {
+    onUpdateBook(book.id, {
+      status: 'completed',
+      progressCurrent: totalPages,
+    })
   }
 
   const handleAddCustomArc = (e: React.FormEvent) => {
@@ -533,34 +575,96 @@ export function BookActivityPanel({ book, onUpdateBook }: BookActivityPanelProps
         </div>
       )}
 
-      {/* STORY ARC RANKER TAB */}
+      {/* STORY ARC & CHAPTER RANKER TAB */}
       {tab === 'arcs' && (
         <div className="space-y-4">
-          <div className="glass-card flex flex-wrap items-center justify-between gap-3 rounded-3xl p-5">
-            <div>
-              <h3 className="font-display text-2xl font-medium text-white">
-                Story Arc & Chapter Tier Ranker
-              </h3>
-              <p className="mt-0.5 text-xs text-zinc-400">
-                Let AI map out the major arcs or parts of this book, then rank them S–D with your notes.
-              </p>
+          <div className="glass-card space-y-4 rounded-3xl p-5">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h3 className="font-display text-2xl font-medium text-white">
+                  Chapter &amp; Arc Memory Ranker
+                </h3>
+                <p className="mt-0.5 max-w-xl text-xs text-zinc-400">
+                  Generates concrete, event-by-event breakdowns naming real characters, twists, and key scenes so you can immediately rank books you already finished.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {book.status !== 'completed' && (
+                  <button
+                    type="button"
+                    onClick={handleMarkBookFinished}
+                    className="flex items-center gap-1.5 rounded-2xl border border-emerald-400/35 bg-emerald-500/10 px-4 py-2.5 text-xs font-semibold text-emerald-100 hover:bg-emerald-500/20"
+                  >
+                    <CheckCircle2 className="h-3.5 w-3.5" /> Mark Finished
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={arcsLoading}
+                  onClick={() => void handleDiscoverArcs()}
+                  className="flex items-center gap-2 rounded-2xl bg-emerald-400 px-5 py-2.5 text-xs font-semibold text-black hover:bg-emerald-300 disabled:opacity-60"
+                >
+                  {arcsLoading ? (
+                    <>
+                      <Loader2 className="h-4 w-4 animate-spin" /> Building Breakdown...
+                    </>
+                  ) : arcs.length > 0 ? (
+                    <>
+                      <RefreshCw className="h-3.5 w-3.5" /> Regenerate Breakdown
+                    </>
+                  ) : (
+                    <>
+                      <Sparkles className="h-3.5 w-3.5" /> Build Detailed Breakdown
+                    </>
+                  )}
+                </button>
+              </div>
             </div>
-            <button
-              type="button"
-              disabled={arcsLoading}
-              onClick={() => void handleDiscoverArcs()}
-              className="flex items-center gap-2 rounded-2xl bg-emerald-400 px-5 py-2.5 text-xs font-semibold text-black hover:bg-emerald-300 disabled:opacity-60"
-            >
-              {arcsLoading ? (
-                <>
-                  <Loader2 className="h-4 w-4 animate-spin" /> Finding Arcs...
-                </>
-              ) : (
-                <>
-                  <Sparkles className="h-3.5 w-3.5" /> Find Book Arcs with AI
-                </>
-              )}
-            </button>
+
+            {/* Spoiler & Granularity Toggles */}
+            <div className="flex flex-wrap items-center gap-3 border-t border-white/[0.07] pt-3">
+              <div className="flex rounded-full border border-white/10 bg-black/50 p-0.5 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => setIncludeSpoilers(true)}
+                  className={`rounded-full px-3 py-1 font-semibold transition ${
+                    includeSpoilers ? 'bg-amber-400/20 text-amber-100' : 'text-zinc-400 hover:text-white'
+                  }`}
+                >
+                  Full Plot Recap (Finished)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIncludeSpoilers(false)}
+                  className={`rounded-full px-3 py-1 font-semibold transition ${
+                    !includeSpoilers ? 'bg-emerald-400/20 text-emerald-100' : 'text-zinc-400 hover:text-white'
+                  }`}
+                >
+                  Spoiler-Safe (p. {book.progressCurrent})
+                </button>
+              </div>
+
+              <div className="flex rounded-full border border-white/10 bg-black/50 p-0.5 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => setDetailLevel('chapters')}
+                  className={`rounded-full px-3 py-1 font-semibold transition ${
+                    detailLevel === 'chapters' ? 'bg-emerald-400/25 text-emerald-100' : 'text-zinc-400 hover:text-white'
+                  }`}
+                >
+                  Chapters (12–15)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDetailLevel('arcs')}
+                  className={`rounded-full px-3 py-1 font-semibold transition ${
+                    detailLevel === 'arcs' ? 'bg-emerald-400/25 text-emerald-100' : 'text-zinc-400 hover:text-white'
+                  }`}
+                >
+                  Story Arcs (8–10)
+                </button>
+              </div>
+            </div>
           </div>
 
           {arcsError && (
@@ -570,11 +674,16 @@ export function BookActivityPanel({ book, onUpdateBook }: BookActivityPanelProps
           )}
 
           {/* Live S-to-D Summary Board */}
-          {arcs.some((a) => a.tier !== 'unranked') && (
+          {arcs.length > 0 && (
             <div className="glass-card space-y-2 rounded-3xl p-4">
-              <p className="text-[10px] font-semibold uppercase tracking-[0.18em] text-zinc-400">
-                Your Tier Board
-              </p>
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-[10px] font-semibold uppercase tracking-[0.18em] text-zinc-400">
+                  Your Tier Board
+                </p>
+                <span className="font-mono-num text-[11px] font-semibold text-emerald-300">
+                  {arcs.filter((a) => a.tier !== 'unranked').length} / {arcs.length} ranked
+                </span>
+              </div>
               {TIER_ORDER.map((tier) => {
                 const items = arcs.filter((a) => a.tier === tier)
                 if (items.length === 0) return null
@@ -598,6 +707,11 @@ export function BookActivityPanel({ book, onUpdateBook }: BookActivityPanelProps
                   </div>
                 )
               })}
+              {arcs.every((a) => a.tier === 'unranked') && (
+                <p className="text-[11px] text-zinc-500">
+                  Tap S, A, B, C, or D on any chapter below to start filling your tier board.
+                </p>
+              )}
             </div>
           )}
 
@@ -607,20 +721,20 @@ export function BookActivityPanel({ book, onUpdateBook }: BookActivityPanelProps
               type="text"
               value={customArcName}
               onChange={(e) => setCustomArcName(e.target.value)}
-              placeholder="Or add a custom arc / part / chapter..."
+              placeholder="Or add a custom chapter / scene / arc..."
               className="flex-1 rounded-2xl border border-white/10 bg-black/45 px-4 py-2 text-xs text-white placeholder-zinc-500 focus:border-emerald-400/45 focus:outline-none"
             />
             <button
               type="submit"
               className="flex items-center gap-1 rounded-2xl border border-white/15 bg-black/50 px-4 py-2 text-xs font-medium text-zinc-200 hover:bg-white/10"
             >
-              <Plus className="h-3.5 w-3.5" /> Add Arc
+              <Plus className="h-3.5 w-3.5" /> Add
             </button>
           </form>
 
           {arcs.length === 0 ? (
             <div className="glass-card rounded-3xl p-8 text-center text-xs text-zinc-500">
-              Click &ldquo;Find Book Arcs with AI&rdquo; above to automatically discover and rank the parts of this book.
+              Click &ldquo;Build Detailed Breakdown&rdquo; above to get event-by-event chapter summaries so you can remember every twist and rank it S–D.
             </div>
           ) : (
             <div className="space-y-3">
@@ -629,44 +743,110 @@ export function BookActivityPanel({ book, onUpdateBook }: BookActivityPanelProps
                   <div className="flex flex-wrap items-start justify-between gap-3">
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-2">
-                        <h4 className="font-display text-xl font-medium text-white">{arc.name}</h4>
-                        <span className="rounded-full border border-white/10 bg-black/45 px-2.5 py-0.5 text-[10px] text-zinc-400">
+                        <h4 className="font-display text-2xl font-medium text-white">{arc.name}</h4>
+                        <span className="rounded-full border border-emerald-400/25 bg-emerald-500/10 px-2.5 py-0.5 text-[10px] font-medium text-emerald-200">
                           {arc.timeframe}
                         </span>
                       </div>
-                      <p className="mt-1 text-xs text-zinc-400">{arc.summary}</p>
+                      <p className="mt-2 text-xs leading-relaxed text-zinc-200">{arc.summary}</p>
+
+                      {arc.keyMoments && arc.keyMoments.length > 0 && (
+                        <ul className="mt-3 space-y-1.5 rounded-2xl border border-white/[0.07] bg-black/35 p-3">
+                          {arc.keyMoments.map((moment, idx) => (
+                            <li key={idx} className="flex items-start gap-2 text-[11px] leading-relaxed text-zinc-300">
+                              <span className="mt-1 h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-400/80" />
+                              <span>{moment}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+
+                      {arc.standoutCharacters && arc.standoutCharacters.length > 0 && (
+                        <div className="mt-2.5 flex flex-wrap gap-1.5">
+                          {arc.standoutCharacters.map((ch) => (
+                            <span
+                              key={ch}
+                              className="rounded-full border border-white/10 bg-white/[0.04] px-2.5 py-0.5 text-[10px] text-zinc-300"
+                            >
+                              {ch}
+                            </span>
+                          ))}
+                        </div>
+                      )}
                     </div>
-                    <div className="flex items-center gap-1">
-                      {TIER_ORDER.map((tier) => (
+
+                    <div className="flex shrink-0 flex-col items-end gap-2">
+                      <div className="flex items-center gap-1">
+                        {TIER_ORDER.map((tier) => (
+                          <button
+                            key={tier}
+                            type="button"
+                            onClick={() =>
+                              handleSetArcTier(arc.id, arc.tier === tier ? 'unranked' : tier)
+                            }
+                            className={`h-8 w-8 rounded-lg border text-xs font-bold transition ${
+                              arc.tier === tier
+                                ? TIER_STYLES[tier]
+                                : 'border-white/10 bg-black/40 text-zinc-500 hover:text-white'
+                            }`}
+                          >
+                            {tier}
+                          </button>
+                        ))}
                         <button
-                          key={tier}
                           type="button"
-                          onClick={() =>
-                            handleSetArcTier(arc.id, arc.tier === tier ? 'unranked' : tier)
-                          }
-                          className={`h-7 w-7 rounded-lg border text-xs font-bold transition ${
-                            arc.tier === tier
-                              ? TIER_STYLES[tier]
-                              : 'border-white/10 bg-black/40 text-zinc-500 hover:text-white'
-                          }`}
+                          onClick={() => persistArcs(arcs.filter((a) => a.id !== arc.id))}
+                          className="ml-1 rounded-lg p-1.5 text-zinc-500 hover:text-rose-400"
                         >
-                          {tier}
+                          <Trash2 className="h-3.5 w-3.5" />
                         </button>
-                      ))}
+                      </div>
+
                       <button
                         type="button"
-                        onClick={() => persistArcs(arcs.filter((a) => a.id !== arc.id))}
-                        className="ml-1 rounded-lg p-1.5 text-zinc-500 hover:text-rose-400"
+                        disabled={deepRecapLoadingId === arc.id}
+                        onClick={() => void handleExplainDeeper(arc)}
+                        className="flex items-center gap-1.5 rounded-full border border-amber-300/30 bg-amber-400/10 px-3 py-1 text-[10px] font-semibold text-amber-100 hover:bg-amber-400/20 disabled:opacity-60"
                       >
-                        <Trash2 className="h-3.5 w-3.5" />
+                        {deepRecapLoadingId === arc.id ? (
+                          <>
+                            <Loader2 className="h-3 w-3 animate-spin" /> Recalling...
+                          </>
+                        ) : (
+                          <>
+                            <Sparkles className="h-3 w-3" /> {arc.deepRecap ? 'Refresh Recap' : 'Explain Deeper'}
+                          </>
+                        )}
                       </button>
                     </div>
                   </div>
+
+                  {arc.deepRecap && (
+                    <div className="mt-3.5 rounded-2xl border border-amber-300/25 bg-amber-500/[0.08] p-4">
+                      <p className="text-[10px] font-semibold uppercase tracking-[0.18em] text-amber-200">
+                        Scene-by-Scene Memory Refresher
+                      </p>
+                      <p className="mt-1.5 text-xs leading-relaxed text-zinc-100">
+                        {arc.deepRecap.recap}
+                      </p>
+                      {arc.deepRecap.sceneBullets && arc.deepRecap.sceneBullets.length > 0 && (
+                        <ul className="mt-2.5 space-y-1.5">
+                          {arc.deepRecap.sceneBullets.map((b, i) => (
+                            <li key={i} className="flex items-start gap-2 text-[11px] leading-relaxed text-amber-50/90">
+                              <span className="font-mono-num text-amber-300">{i + 1}.</span>
+                              <span>{b}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+                  )}
+
                   <input
                     type="text"
                     value={arc.note}
                     onChange={(e) => handleSetArcNote(arc.id, e.target.value)}
-                    placeholder="Why did you rank this arc here? (optional)"
+                    placeholder="Why did you rank this chapter/arc here? (optional)"
                     className="mt-3 w-full rounded-xl border border-white/[0.08] bg-black/40 px-3 py-1.5 text-[11px] text-zinc-200 placeholder-zinc-500 focus:border-emerald-400/40 focus:outline-none"
                   />
                 </div>

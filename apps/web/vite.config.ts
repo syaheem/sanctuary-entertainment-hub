@@ -886,9 +886,13 @@ function sanctuaryFeedsPlugin(): Plugin {
         return JSON.parse(stripped) as T
       }
 
-      const callGeminiJson = async <T,>(prompt: string, schema: Record<string, unknown>): Promise<{ data: T; model: string }> => {
+      const callGeminiJson = async <T,>(
+        prompt: string,
+        schema: Record<string, unknown>,
+        preferredModels?: string[],
+      ): Promise<{ data: T; model: string }> => {
         const ai = getGeminiClient()
-        const models = ['gemini-3.1-flash-lite', 'gemini-3-flash-preview']
+        const models = preferredModels ?? ['gemini-3.1-flash-lite', 'gemini-3-flash-preview']
         let lastErr: unknown = null
         for (const model of models) {
           try {
@@ -1025,13 +1029,18 @@ function sanctuaryFeedsPlugin(): Plugin {
         }
         try {
           const body = await readJsonBody<{
-            mode?: 'quiz' | 'arcs' | 'reflection_feedback'
+            mode?: 'quiz' | 'arcs' | 'arc_deep_recap' | 'reflection_feedback'
             title?: string
             author?: string
             subjects?: string
             currentPage?: number
             totalPages?: number
             reflection?: string
+            includeSpoilers?: boolean
+            detailLevel?: 'arcs' | 'chapters'
+            arcName?: string
+            timeframe?: string
+            summary?: string
           }>(req)
 
           const title = (body.title ?? '').trim()
@@ -1091,30 +1100,105 @@ Return JSON matching the schema with 4 options per question, correctIndex 0-3, c
           }
 
           if (body.mode === 'arcs') {
-            const prompt = `List 6 major story arcs, parts, or thematic sections of the book "${title}"${author ? ` by ${author}` : ''}${subjects ? ` (topics: ${subjects})` : ''} in reading order, so a reader can rank each arc S/A/B/C/D.
-Keep summaries spoiler-light (1 crisp sentence each). Use concise timeframe labels like "Part 1", "Opening", "Midpoint", "Chapters 1-5", etc.`
+            const includeSpoilers = body.includeSpoilers !== false
+            const detailLevel = body.detailLevel === 'arcs' ? 'arcs' : 'chapters'
+            const targetCount =
+              detailLevel === 'chapters'
+                ? '12 to 15 chronological chapter-by-chapter sections (covering the entire book evenly from beginning to climax/ending)'
+                : '8 to 10 distinct chronological story arcs or major parts'
+
+            const spoilerRule = includeSpoilers
+              ? 'The reader has ALREADY FINISHED this book and wants their memory refreshed so they can rank every section accurately. INCLUDE full plot specifics, twists, betrayals, battles, deaths, revelations, and concrete outcomes.'
+              : `Keep events strictly spoiler-safe up to roughly page ${cur} of ${tot} (~${pct}% through). Do NOT reveal major later-book twists or the ending beyond that point.`
+
+            const prompt = `Break down the book "${title}"${author ? ` by ${author}` : ''}${subjects ? ` (topics: ${subjects})` : ''} into ${targetCount} in strict reading order.
+${spoilerRule}
+
+CRITICAL QUALITY RULES:
+- NEVER write vague filler like "the protagonist faces challenges", "tensions rise", "the plot deepens", or "they learn about themselves".
+- ALWAYS state what ACTUALLY happens in concrete detail: name specific characters, locations, confrontations, schemes, twists, fights, discoveries, or turning points.
+- If the book is non-fiction, name the exact frameworks, case studies, experiments, concepts, and actionable takeaways taught in each chapter/section.
+
+For each item return:
+- id: short unique slug like "ch-1" or "arc-1"
+- name: specific evocative title (NOT just "Part 1" or "Beginning")
+- timeframe: exact chapter/page range if known (e.g. "Ch. 1–3", "Prologue–Ch. 2", "Part II: Ch. 14–18")
+- summary: 2 to 4 concrete sentences explaining exactly what happens in this section
+- keyMoments: 3 to 4 crisp bullet points naming specific scenes, twists, decisions, or ideas
+- standoutCharacters: 2 to 4 key characters (or key thinkers/subjects for non-fiction) featured here`
 
             const { data, model } = await callGeminiJson<{
-              arcs: { id: string; name: string; timeframe: string; summary: string }[]
-            }>(prompt, {
-              type: 'object',
-              properties: {
-                arcs: {
-                  type: 'array',
-                  items: {
-                    type: 'object',
-                    properties: {
-                      id: { type: 'string' },
-                      name: { type: 'string' },
-                      timeframe: { type: 'string' },
-                      summary: { type: 'string' },
+              arcs: {
+                id: string
+                name: string
+                timeframe: string
+                summary: string
+                keyMoments: string[]
+                standoutCharacters: string[]
+              }[]
+            }>(
+              prompt,
+              {
+                type: 'object',
+                properties: {
+                  arcs: {
+                    type: 'array',
+                    items: {
+                      type: 'object',
+                      properties: {
+                        id: { type: 'string' },
+                        name: { type: 'string' },
+                        timeframe: { type: 'string' },
+                        summary: { type: 'string' },
+                        keyMoments: { type: 'array', items: { type: 'string' } },
+                        standoutCharacters: { type: 'array', items: { type: 'string' } },
+                      },
+                      required: ['id', 'name', 'timeframe', 'summary', 'keyMoments', 'standoutCharacters'],
                     },
-                    required: ['id', 'name', 'timeframe', 'summary'],
                   },
                 },
+                required: ['arcs'],
               },
-              required: ['arcs'],
-            })
+              ['gemini-3-flash-preview', 'gemini-3.1-flash-lite'],
+            )
+
+            res.statusCode = 200
+            res.setHeader('Content-Type', 'application/json')
+            res.end(JSON.stringify({ ...data, model }))
+            return
+          }
+
+          if (body.mode === 'arc_deep_recap') {
+            const arcName = (body.arcName ?? '').trim()
+            if (!arcName) {
+              res.statusCode = 400
+              res.setHeader('Content-Type', 'application/json')
+              res.end(JSON.stringify({ error: 'Missing arcName' }))
+              return
+            }
+            const includeSpoilers = body.includeSpoilers !== false
+            const prompt = `Give a detailed scene-by-scene memory refresher for the section "${arcName}"${body.timeframe ? ` (${body.timeframe})` : ''} of the book "${title}"${author ? ` by ${author}` : ''}.
+${body.summary ? `Context: ${body.summary}` : ''}
+${includeSpoilers ? 'The reader has already finished the book — include concrete spoilers, twists, dialogue beats, fights, and consequences so they vividly recall this section.' : 'Stay spoiler-safe for events within this section only; do not spoil later sections.'}
+Avoid vague generic phrasing. Return JSON with:
+- recap: 1 rich paragraph (4-5 concrete sentences) explaining what happens and why it matters to the story/argument
+- sceneBullets: 5 to 6 chronological scene-by-scene bullet points (naming real characters, places, and exact events)`
+
+            const { data, model } = await callGeminiJson<{
+              recap: string
+              sceneBullets: string[]
+            }>(
+              prompt,
+              {
+                type: 'object',
+                properties: {
+                  recap: { type: 'string' },
+                  sceneBullets: { type: 'array', items: { type: 'string' } },
+                },
+                required: ['recap', 'sceneBullets'],
+              },
+              ['gemini-3-flash-preview', 'gemini-3.1-flash-lite'],
+            )
 
             res.statusCode = 200
             res.setHeader('Content-Type', 'application/json')

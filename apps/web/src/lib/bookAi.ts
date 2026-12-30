@@ -19,11 +19,20 @@ export interface BookQuizResponse {
   model?: string
 }
 
+export interface BookArcDeepRecap {
+  recap: string
+  sceneBullets: string[]
+  model?: string
+}
+
 export interface BookArcItem {
   id: string
   name: string
   timeframe: string
   summary: string
+  keyMoments?: string[]
+  standoutCharacters?: string[]
+  deepRecap?: BookArcDeepRecap
 }
 
 export interface BookArcsResponse {
@@ -70,34 +79,41 @@ function parseLooseJson<T>(raw: string): T {
   return JSON.parse(stripped) as T
 }
 
-async function callMobileGeminiJson<T>(prompt: string): Promise<{ data: T; model: string }> {
+async function callMobileGeminiJson<T>(
+  prompt: string,
+  preferredModels?: string[],
+): Promise<{ data: T; model: string }> {
   const apiKey = getSavedMobileGeminiKey()
   if (!apiKey) {
     throw new Error(
       'AI features on this hosted phone app need your Gemini API key. Open Budget & Lock → Mobile AI Key (saved only on your phone), or run from your PC server.',
     )
   }
-  const model = 'gemini-3.1-flash-lite'
-  const res = await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`,
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        contents: [{ parts: [{ text: prompt }] }],
-        generationConfig: { responseMimeType: 'application/json' },
-      }),
-    },
-  )
-  if (!res.ok) {
-    throw new Error(`Gemini API failed (HTTP ${res.status}). Check your Mobile AI Key in Budget & Lock.`)
+  const models = preferredModels ?? ['gemini-3-flash-preview', 'gemini-3.1-flash-lite']
+  let lastErr = 'Gemini API failed.'
+  for (const model of models) {
+    const res = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: prompt }] }],
+          generationConfig: { responseMimeType: 'application/json' },
+        }),
+      },
+    )
+    if (!res.ok) {
+      lastErr = `Gemini API failed (HTTP ${res.status}). Check your Mobile AI Key in Budget & Lock.`
+      continue
+    }
+    const json = (await res.json()) as {
+      candidates?: { content?: { parts?: { text?: string }[] } }[]
+    }
+    const text = json.candidates?.[0]?.content?.parts?.[0]?.text || ''
+    if (text) return { data: parseLooseJson<T>(text), model }
   }
-  const json = (await res.json()) as {
-    candidates?: { content?: { parts?: { text?: string }[] } }[]
-  }
-  const text = json.candidates?.[0]?.content?.parts?.[0]?.text || ''
-  if (!text) throw new Error('Gemini returned an empty response.')
-  return { data: parseLooseJson<T>(text), model }
+  throw new Error(lastErr)
 }
 
 async function callMobileGeminiImage(prompt: string, aspectRatio: '16:9' | '2:3'): Promise<{
@@ -256,6 +272,10 @@ export async function discoverBookArcs(params: {
   title: string
   author?: string
   subjects?: string
+  includeSpoilers?: boolean
+  detailLevel?: 'arcs' | 'chapters'
+  currentPage?: number
+  totalPages?: number
 }): Promise<BookArcsResponse> {
   try {
     const res = await fetch('/api/book-activity', {
@@ -277,8 +297,56 @@ export async function discoverBookArcs(params: {
     }
   }
 
-  const prompt = `List 6 major story arcs, parts, or thematic sections of "${params.title}"${params.author ? ` by ${params.author}` : ''} in reading order with spoiler-light 1-sentence summaries. Return strict JSON: {"arcs":[{"id":"arc1","name":"...","timeframe":"Part 1","summary":"..."}]}`
-  const { data, model } = await callMobileGeminiJson<BookArcsResponse>(prompt)
+  const includeSpoilers = params.includeSpoilers !== false
+  const detailLevel = params.detailLevel === 'arcs' ? 'arcs' : 'chapters'
+  const countText =
+    detailLevel === 'chapters'
+      ? '12 to 15 chronological chapter-by-chapter sections covering the entire book'
+      : '8 to 10 distinct chronological story arcs or major parts'
+  const spoilerText = includeSpoilers
+    ? 'Include FULL concrete spoilers, twists, battles, deaths, revelations, and outcomes because the reader already finished the book.'
+    : `Keep spoiler-safe up to page ${params.currentPage ?? 0} of ${params.totalPages ?? 300}.`
+  const prompt = `Break down "${params.title}"${params.author ? ` by ${params.author}` : ''} into ${countText}. ${spoilerText} NEVER use vague filler. Name real characters, locations, fights, schemes, twists, or (for non-fiction) exact frameworks/case studies. Return strict JSON: {"arcs":[{"id":"ch-1","name":"...","timeframe":"Ch. 1–3","summary":"2-4 concrete sentences explaining exactly what happens","keyMoments":["specific scene/twist 1","specific scene/twist 2","specific scene/twist 3"],"standoutCharacters":["Name 1","Name 2"]}]}`
+  const { data, model } = await callMobileGeminiJson<BookArcsResponse>(prompt, [
+    'gemini-3-flash-preview',
+    'gemini-3.1-flash-lite',
+  ])
+  return { ...data, model }
+}
+
+export async function getArcDeepRecap(params: {
+  title: string
+  author?: string
+  arcName: string
+  timeframe?: string
+  summary?: string
+  includeSpoilers?: boolean
+}): Promise<BookArcDeepRecap> {
+  try {
+    const res = await fetch('/api/book-activity', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode: 'arc_deep_recap', ...params }),
+    })
+    const ct = res.headers.get('content-type') || ''
+    if (ct.includes('application/json')) {
+      const data = (await res.json()) as BookArcDeepRecap & { error?: string }
+      if (!res.ok || !data.recap) {
+        throw new Error(data.error || `Deep recap failed (HTTP ${res.status})`)
+      }
+      return data
+    }
+  } catch (err) {
+    if (err instanceof Error && !/Failed to fetch|NetworkError|Unexpected token/i.test(err.message)) {
+      throw err
+    }
+  }
+
+  const prompt = `Give a detailed scene-by-scene memory refresher for "${params.arcName}"${params.timeframe ? ` (${params.timeframe})` : ''} of "${params.title}"${params.author ? ` by ${params.author}` : ''}. ${params.includeSpoilers !== false ? 'Include concrete spoilers, twists, fights, and consequences.' : 'Stay spoiler-safe to this section only.'} Return strict JSON: {"recap":"4-5 concrete sentences","sceneBullets":["scene 1","scene 2","scene 3","scene 4","scene 5"]}`
+  const { data, model } = await callMobileGeminiJson<BookArcDeepRecap>(prompt, [
+    'gemini-3-flash-preview',
+    'gemini-3.1-flash-lite',
+  ])
   return { ...data, model }
 }
 
