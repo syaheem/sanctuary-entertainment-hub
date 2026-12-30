@@ -184,7 +184,7 @@ export function BookActivityPanel({ book, onUpdateBook }: BookActivityPanelProps
   const [arcsError, setArcsError] = useState<string | null>(null)
   const [customArcName, setCustomArcName] = useState('')
   const [includeSpoilers, setIncludeSpoilers] = useState(true)
-  const [detailLevel, setDetailLevel] = useState<'chapters' | 'arcs'>('chapters')
+  const [detailLevel, setDetailLevel] = useState<'arcs' | 'chapters' | 'deep_chapters'>('chapters')
   const [deepRecapLoadingId, setDeepRecapLoadingId] = useState<string | null>(null)
   const [arcs, setArcs] = useState<ArcRankingEntry[]>(() =>
     normalizeArcs(safeParseJson<ArcRankingEntry[]>(book.metadata.arcRankingsJson, [])),
@@ -328,6 +328,9 @@ export function BookActivityPanel({ book, onUpdateBook }: BookActivityPanelProps
         title: book.title,
         author: book.subtitle,
         subjects: typeof book.metadata.subjects === 'string' ? book.metadata.subjects : '',
+        bookBlurb: book.notes ? book.notes.slice(0, 450) : undefined,
+        publishYear:
+          typeof book.metadata.publishYear === 'number' ? book.metadata.publishYear : undefined,
         includeSpoilers,
         detailLevel,
         currentPage: book.progressCurrent,
@@ -370,6 +373,9 @@ export function BookActivityPanel({ book, onUpdateBook }: BookActivityPanelProps
       const deep = await getArcDeepRecap({
         title: book.title,
         author: book.subtitle,
+        bookBlurb: book.notes ? book.notes.slice(0, 450) : undefined,
+        publishYear:
+          typeof book.metadata.publishYear === 'number' ? book.metadata.publishYear : undefined,
         arcName: arc.name,
         timeframe: arc.timeframe,
         summary: arc.summary,
@@ -707,7 +713,7 @@ export function BookActivityPanel({ book, onUpdateBook }: BookActivityPanelProps
                   Chapter &amp; Arc Memory Ranker
                 </h3>
                 <p className="mt-0.5 max-w-xl text-xs text-zinc-400">
-                  Generates concrete, event-by-event breakdowns naming real characters, twists, and key scenes so you can immediately rank books you already finished.
+                  Search-verified strictly for this single book only (no sequel bleed) with full readable chapter synopses so you can immediately rate each section 0–10.
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -766,16 +772,7 @@ export function BookActivityPanel({ book, onUpdateBook }: BookActivityPanelProps
                 </button>
               </div>
 
-              <div className="flex rounded-full border border-white/10 bg-black/50 p-0.5 text-[11px]">
-                <button
-                  type="button"
-                  onClick={() => setDetailLevel('chapters')}
-                  className={`rounded-full px-3 py-1 font-semibold transition ${
-                    detailLevel === 'chapters' ? 'bg-emerald-400/25 text-emerald-100' : 'text-zinc-400 hover:text-white'
-                  }`}
-                >
-                  Chapters (12–15)
-                </button>
+              <div className="flex flex-wrap rounded-full border border-white/10 bg-black/50 p-0.5 text-[11px]">
                 <button
                   type="button"
                   onClick={() => setDetailLevel('arcs')}
@@ -784,6 +781,24 @@ export function BookActivityPanel({ book, onUpdateBook }: BookActivityPanelProps
                   }`}
                 >
                   Story Arcs (8–10)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDetailLevel('chapters')}
+                  className={`rounded-full px-3 py-1 font-semibold transition ${
+                    detailLevel === 'chapters' ? 'bg-emerald-400/25 text-emerald-100' : 'text-zinc-400 hover:text-white'
+                  }`}
+                >
+                  Chapters (12–16)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDetailLevel('deep_chapters')}
+                  className={`rounded-full px-3 py-1 font-semibold transition ${
+                    detailLevel === 'deep_chapters' ? 'bg-emerald-400/25 text-emerald-100' : 'text-zinc-400 hover:text-white'
+                  }`}
+                >
+                  Long Synopsis (20–26)
                 </button>
               </div>
             </div>
@@ -965,7 +980,7 @@ export function BookActivityPanel({ book, onUpdateBook }: BookActivityPanelProps
                           {arc.timeframe}
                         </span>
                       </div>
-                      <p className="mt-2 text-xs leading-relaxed text-zinc-200">{arc.summary}</p>
+                      <p className="mt-2.5 text-[13px] leading-relaxed text-zinc-100">{arc.summary}</p>
 
                       {arc.keyMoments && arc.keyMoments.length > 0 && (
                         <ul className="mt-3 space-y-1.5 rounded-2xl border border-white/[0.07] bg-black/35 p-3">

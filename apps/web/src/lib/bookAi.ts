@@ -82,6 +82,7 @@ function parseLooseJson<T>(raw: string): T {
 async function callMobileGeminiJson<T>(
   prompt: string,
   preferredModels?: string[],
+  useSearch?: boolean,
 ): Promise<{ data: T; model: string }> {
   const apiKey = getSavedMobileGeminiKey()
   if (!apiKey) {
@@ -89,7 +90,7 @@ async function callMobileGeminiJson<T>(
       'AI features on this hosted phone app need your Gemini API key. Open Budget & Lock → Mobile AI Key (saved only on your phone), or run from your PC server.',
     )
   }
-  const models = preferredModels ?? ['gemini-3-flash-preview', 'gemini-3.1-flash-lite']
+  const models = preferredModels ?? ['gemini-3.1-flash-lite', 'gemini-3.5-flash-lite', 'gemini-helium']
   let lastErr = 'Gemini API failed.'
   for (const model of models) {
     const res = await fetch(
@@ -99,7 +100,11 @@ async function callMobileGeminiJson<T>(
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           contents: [{ parts: [{ text: prompt }] }],
-          generationConfig: { responseMimeType: 'application/json' },
+          ...(useSearch ? { tools: [{ google_search: {} }] } : {}),
+          generationConfig: {
+            responseMimeType: 'application/json',
+            ...(useSearch ? { thinkingConfig: { thinkingBudget: 0 } } : {}),
+          },
         }),
       },
     )
@@ -272,8 +277,10 @@ export async function discoverBookArcs(params: {
   title: string
   author?: string
   subjects?: string
+  bookBlurb?: string
+  publishYear?: number
   includeSpoilers?: boolean
-  detailLevel?: 'arcs' | 'chapters'
+  detailLevel?: 'arcs' | 'chapters' | 'deep_chapters'
   currentPage?: number
   totalPages?: number
 }): Promise<BookArcsResponse> {
@@ -298,25 +305,43 @@ export async function discoverBookArcs(params: {
   }
 
   const includeSpoilers = params.includeSpoilers !== false
-  const detailLevel = params.detailLevel === 'arcs' ? 'arcs' : 'chapters'
+  const detailLevel =
+    params.detailLevel === 'arcs'
+      ? 'arcs'
+      : params.detailLevel === 'deep_chapters'
+        ? 'deep_chapters'
+        : 'chapters'
   const countText =
-    detailLevel === 'chapters'
-      ? '12 to 15 chronological chapter-by-chapter sections covering the entire book'
-      : '8 to 10 distinct chronological story arcs or major parts'
+    detailLevel === 'deep_chapters'
+      ? '20 to 26 chronological chapter-by-chapter sections covering THIS exact single book thoroughly from prologue to exact final chapter'
+      : detailLevel === 'chapters'
+        ? '12 to 16 chronological chapter-by-chapter sections covering THIS exact single book from prologue to exact final chapter'
+        : '8 to 10 distinct chronological story arcs covering THIS exact single book from start to finish'
+  const summaryLen =
+    detailLevel === 'deep_chapters'
+      ? '5 to 7 concrete sentences giving a full readable chapter synopsis'
+      : '4 to 6 concrete sentences giving a standalone readable chapter synopsis'
   const spoilerText = includeSpoilers
-    ? 'Include FULL concrete spoilers, twists, battles, deaths, revelations, and outcomes because the reader already finished the book.'
+    ? 'Include FULL concrete spoilers, twists, battles, deaths, revelations, and outcomes FROM THIS BOOK ONLY.'
     : `Keep spoiler-safe up to page ${params.currentPage ?? 0} of ${params.totalPages ?? 300}.`
-  const prompt = `Break down "${params.title}"${params.author ? ` by ${params.author}` : ''} into ${countText}. ${spoilerText} NEVER use vague filler. Name real characters, locations, fights, schemes, twists, or (for non-fiction) exact frameworks/case studies. Return strict JSON: {"arcs":[{"id":"ch-1","name":"...","timeframe":"Ch. 1–3","summary":"2-4 concrete sentences explaining exactly what happens","keyMoments":["specific scene/twist 1","specific scene/twist 2","specific scene/twist 3"],"standoutCharacters":["Name 1","Name 2"]}]}`
-  const { data, model } = await callMobileGeminiJson<BookArcsResponse>(prompt, [
-    'gemini-3-flash-preview',
-    'gemini-3.1-flash-lite',
-  ])
+  const anchor = `"${params.title}"${params.author ? ` by ${params.author}` : ''}${params.publishYear ? ` (${params.publishYear})` : ''}${params.bookBlurb ? ` — Blurb: ${params.bookBlurb.slice(0, 350)}` : ''}`
+  const prompt = `Use Google Search to verify the real plot of THIS SINGLE BOOK ONLY: ${anchor}.
+Break it down into ${countText}. ${spoilerText}
+STRICT SINGLE-BOOK BOUNDARY: Include ONLY events, characters, POVs, and twists from "${params.title}" itself — NEVER include sequels, prequels, later books in the series, or other books sharing a similar title. Stop at the exact ending of "${params.title}".
+Never use vague filler. Return strict JSON: {"arcs":[{"id":"ch-1","name":"...","timeframe":"Prologue–Ch. 4","summary":"${summaryLen}","keyMoments":["specific scene 1","specific scene 2","specific scene 3","specific scene 4"],"standoutCharacters":["Name 1","Name 2"]}]}`
+  const { data, model } = await callMobileGeminiJson<BookArcsResponse>(
+    prompt,
+    ['gemini-3.1-flash-lite', 'gemini-3.5-flash-lite', 'gemini-helium'],
+    true,
+  )
   return { ...data, model }
 }
 
 export async function getArcDeepRecap(params: {
   title: string
   author?: string
+  bookBlurb?: string
+  publishYear?: number
   arcName: string
   timeframe?: string
   summary?: string
@@ -342,11 +367,13 @@ export async function getArcDeepRecap(params: {
     }
   }
 
-  const prompt = `Give a detailed scene-by-scene memory refresher for "${params.arcName}"${params.timeframe ? ` (${params.timeframe})` : ''} of "${params.title}"${params.author ? ` by ${params.author}` : ''}. ${params.includeSpoilers !== false ? 'Include concrete spoilers, twists, fights, and consequences.' : 'Stay spoiler-safe to this section only.'} Return strict JSON: {"recap":"4-5 concrete sentences","sceneBullets":["scene 1","scene 2","scene 3","scene 4","scene 5"]}`
-  const { data, model } = await callMobileGeminiJson<BookArcDeepRecap>(prompt, [
-    'gemini-3-flash-preview',
-    'gemini-3.1-flash-lite',
-  ])
+  const anchor = `"${params.title}"${params.author ? ` by ${params.author}` : ''}${params.publishYear ? ` (${params.publishYear})` : ''}`
+  const prompt = `Use Google Search to verify this exact section in THIS SINGLE BOOK ONLY: "${params.arcName}"${params.timeframe ? ` (${params.timeframe})` : ''} of ${anchor}. NEVER include events or characters from sequels, prequels, or other books in the series. ${params.includeSpoilers !== false ? 'Include concrete spoilers, twists, fights, and consequences.' : 'Stay spoiler-safe to this section only.'} Return strict JSON: {"recap":"6-8 concrete sentences giving a full readable synopsis","sceneBullets":["scene 1","scene 2","scene 3","scene 4","scene 5","scene 6"]}`
+  const { data, model } = await callMobileGeminiJson<BookArcDeepRecap>(
+    prompt,
+    ['gemini-3.1-flash-lite', 'gemini-3.5-flash-lite', 'gemini-helium'],
+    true,
+  )
   return { ...data, model }
 }
 

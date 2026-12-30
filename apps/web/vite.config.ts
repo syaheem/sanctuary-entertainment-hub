@@ -890,11 +890,48 @@ function sanctuaryFeedsPlugin(): Plugin {
         prompt: string,
         schema: Record<string, unknown>,
         preferredModels?: string[],
+        options?: { useSearch?: boolean },
       ): Promise<{ data: T; model: string }> => {
         const ai = getGeminiClient()
-        const models = preferredModels ?? ['gemini-3.1-flash-lite', 'gemini-3-flash-preview']
+        const models = preferredModels ?? ['gemini-3.1-flash-lite', 'gemini-3.5-flash-lite', 'gemini-helium']
         let lastErr: unknown = null
         for (const model of models) {
+          // Use fast generateContent + thinkingBudget: 0 directly for search-grounded JSON
+          // so large chapter breakdowns finish in ~9-14s instead of hanging on deep thinking.
+          if (options?.useSearch) {
+            try {
+              const resp = await ai.models.generateContent({
+                model,
+                contents: prompt,
+                config: {
+                  responseMimeType: 'application/json',
+                  tools: [{ googleSearch: {} }],
+                  thinkingConfig: { thinkingBudget: 0 },
+                },
+              })
+              const txt = extractInteractionText(resp)
+              if (txt) return { data: parseLooseJson<T>(txt), model }
+            } catch (err) {
+              lastErr = err
+              // Retry without thinkingConfig for models that don't support thinkingBudget
+              try {
+                const resp2 = await ai.models.generateContent({
+                  model,
+                  contents: prompt,
+                  config: {
+                    responseMimeType: 'application/json',
+                    tools: [{ googleSearch: {} }],
+                  },
+                })
+                const txt2 = extractInteractionText(resp2)
+                if (txt2) return { data: parseLooseJson<T>(txt2), model }
+              } catch (innerErr) {
+                lastErr = innerErr
+              }
+            }
+            continue
+          }
+
           try {
             const resp = await ai.interactions.create({
               model,
@@ -1033,11 +1070,13 @@ function sanctuaryFeedsPlugin(): Plugin {
             title?: string
             author?: string
             subjects?: string
+            bookBlurb?: string
+            publishYear?: number
             currentPage?: number
             totalPages?: number
             reflection?: string
             includeSpoilers?: boolean
-            detailLevel?: 'arcs' | 'chapters'
+            detailLevel?: 'arcs' | 'chapters' | 'deep_chapters'
             arcName?: string
             timeframe?: string
             summary?: string
@@ -1052,9 +1091,15 @@ function sanctuaryFeedsPlugin(): Plugin {
           }
           const author = (body.author ?? '').trim()
           const subjects = (body.subjects ?? '').trim()
+          const bookBlurb = (body.bookBlurb ?? '').trim().slice(0, 450)
+          const publishYear =
+            typeof body.publishYear === 'number' && Number.isFinite(body.publishYear)
+              ? body.publishYear
+              : undefined
           const cur = Math.max(0, Number(body.currentPage) || 0)
           const tot = Math.max(1, Number(body.totalPages) || 300)
           const pct = Math.min(100, Math.round((cur / tot) * 100))
+          const bookAnchor = `Exact book identity: "${title}"${author ? ` by ${author}` : ''}${publishYear ? ` (${publishYear})` : ''}${subjects ? ` [${subjects}]` : ''}.${bookBlurb ? `\nPublisher blurb for disambiguation: ${bookBlurb}` : ''}`
 
           if (body.mode === 'quiz') {
             const prompt = `Create a 4-question multiple-choice comprehension quiz for the book "${title}"${author ? ` by ${author}` : ''}${subjects ? ` (topics: ${subjects})` : ''}.
@@ -1101,31 +1146,55 @@ Return JSON matching the schema with 4 options per question, correctIndex 0-3, c
 
           if (body.mode === 'arcs') {
             const includeSpoilers = body.includeSpoilers !== false
-            const detailLevel = body.detailLevel === 'arcs' ? 'arcs' : 'chapters'
+            const detailLevel: 'arcs' | 'chapters' | 'deep_chapters' =
+              body.detailLevel === 'arcs'
+                ? 'arcs'
+                : body.detailLevel === 'deep_chapters'
+                  ? 'deep_chapters'
+                  : 'chapters'
             const targetCount =
-              detailLevel === 'chapters'
-                ? '12 to 15 chronological chapter-by-chapter sections (covering the entire book evenly from beginning to climax/ending)'
-                : '8 to 10 distinct chronological story arcs or major parts'
+              detailLevel === 'deep_chapters'
+                ? '20 to 26 chronological chapter-by-chapter sections covering THIS exact single book thoroughly from its opening/prologue to its exact final chapter'
+                : detailLevel === 'chapters'
+                  ? '12 to 16 chronological chapter-by-chapter sections covering THIS exact single book evenly from its opening/prologue to its exact final chapter'
+                  : '8 to 10 distinct chronological story arcs or major parts covering THIS exact single book from start to finish'
+            const summaryLength =
+              detailLevel === 'deep_chapters'
+                ? '5 to 7 rich, concrete sentences giving a complete readable synopsis of what happens in these chapters'
+                : '4 to 6 concrete sentences giving a standalone readable synopsis of what happens in this section'
+            const momentCount =
+              detailLevel === 'deep_chapters'
+                ? '4 to 6 specific bullet points'
+                : '4 to 5 specific bullet points'
 
             const spoilerRule = includeSpoilers
-              ? 'The reader has ALREADY FINISHED this book and wants their memory refreshed so they can rank every section accurately. INCLUDE full plot specifics, twists, betrayals, battles, deaths, revelations, and concrete outcomes.'
-              : `Keep events strictly spoiler-safe up to roughly page ${cur} of ${tot} (~${pct}% through). Do NOT reveal major later-book twists or the ending beyond that point.`
+              ? 'The reader has ALREADY FINISHED this exact book and wants to read clear chapter synopses to recall every scene and rate each section accurately from 0–10. INCLUDE full plot specifics, twists, betrayals, battles, deaths, revelations, and concrete outcomes FROM THIS BOOK ONLY.'
+              : `Keep events strictly spoiler-safe up to roughly page ${cur} of ${tot} (~${pct}% through). Do NOT reveal later-book twists or the ending beyond that point.`
 
-            const prompt = `Break down the book "${title}"${author ? ` by ${author}` : ''}${subjects ? ` (topics: ${subjects})` : ''} into ${targetCount} in strict reading order.
+            const prompt = `Use Google Search to verify the REAL plot, exact chapter structure, character names, and ending of THIS SINGLE BOOK ONLY:
+${bookAnchor}
+
+Break it down into ${targetCount} in strict reading order.
 ${spoilerRule}
 
-CRITICAL QUALITY RULES:
-- NEVER write vague filler like "the protagonist faces challenges", "tensions rise", "the plot deepens", or "they learn about themselves".
-- ALWAYS state what ACTUALLY happens in concrete detail: name specific characters, locations, confrontations, schemes, twists, fights, discoveries, or turning points.
-- If the book is non-fiction, name the exact frameworks, case studies, experiments, concepts, and actionable takeaways taught in each chapter/section.
+STRICT SINGLE-BOOK BOUNDARY (MANDATORY):
+- Include ONLY events, characters, POVs, creatures, locations, and twists that ACTUALLY occur inside "${title}"${author ? ` by ${author}` : ''} itself.
+- DO NOT include ANY plotlines, battles, character turns, deaths, or POVs from sequels, prequels, later books in the same series, or any other book sharing a similar title!
+- Stop cleanly at the EXACT final chapter/ending of "${title}" — do NOT summarize what happens in Book 2 or beyond.
+- Verify factual details via Google Search (for example, animal companions, mentor names, royal titles, who betrays whom, and which book a subplot starts in). Never guess or invent scenes.
+
+WRITING QUALITY RULES:
+- Write each summary like a clear, standalone chapter synopsis so the reader can remember every beat WITHOUT rereading the book.
+- NEVER write vague filler like "the protagonist faces challenges", "tensions rise", or "they learn about themselves".
+- Name exact characters, places, fights, schemes, twists, revelations, or (for non-fiction) exact frameworks, studies, and concepts.
 
 For each item return:
 - id: short unique slug like "ch-1" or "arc-1"
-- name: specific evocative title (NOT just "Part 1" or "Beginning")
-- timeframe: exact chapter/page range if known (e.g. "Ch. 1–3", "Prologue–Ch. 2", "Part II: Ch. 14–18")
-- summary: 2 to 4 concrete sentences explaining exactly what happens in this section
-- keyMoments: 3 to 4 crisp bullet points naming specific scenes, twists, decisions, or ideas
-- standoutCharacters: 2 to 4 key characters (or key thinkers/subjects for non-fiction) featured here`
+- name: specific evocative title grounded in this book's real events
+- timeframe: exact chapter range if verifiable (e.g. "Prologue–Ch. 4", "Ch. 5–8")
+- summary: ${summaryLength}
+- keyMoments: ${momentCount} naming exact scenes, decisions, twists, or revelations
+- standoutCharacters: 2 to 5 real characters featured in these exact chapters`
 
             const { data, model } = await callGeminiJson<{
               arcs: {
@@ -1159,7 +1228,8 @@ For each item return:
                 },
                 required: ['arcs'],
               },
-              ['gemini-3-flash-preview', 'gemini-3.1-flash-lite'],
+              ['gemini-3.1-flash-lite', 'gemini-3.5-flash-lite', 'gemini-helium'],
+              { useSearch: true },
             )
 
             res.statusCode = 200
@@ -1177,12 +1247,18 @@ For each item return:
               return
             }
             const includeSpoilers = body.includeSpoilers !== false
-            const prompt = `Give a detailed scene-by-scene memory refresher for the section "${arcName}"${body.timeframe ? ` (${body.timeframe})` : ''} of the book "${title}"${author ? ` by ${author}` : ''}.
+            const prompt = `Use Google Search to verify the exact events of this section in THIS SINGLE BOOK ONLY:
+${bookAnchor}
+Section: "${arcName}"${body.timeframe ? ` (${body.timeframe})` : ''}
 ${body.summary ? `Context: ${body.summary}` : ''}
-${includeSpoilers ? 'The reader has already finished the book — include concrete spoilers, twists, dialogue beats, fights, and consequences so they vividly recall this section.' : 'Stay spoiler-safe for events within this section only; do not spoil later sections.'}
+
+STRICT SINGLE-BOOK BOUNDARY:
+- Include ONLY events and characters from "${title}"${author ? ` by ${author}` : ''} itself. NEVER pull scenes, POVs, or twists from sequels, prequels, or other books in the series.
+${includeSpoilers ? 'The reader has already finished this book — include concrete spoilers, twists, dialogue beats, fights, and consequences so they vividly recall this section.' : 'Stay spoiler-safe for events within this section only; do not spoil later sections.'}
+
 Avoid vague generic phrasing. Return JSON with:
-- recap: 1 rich paragraph (4-5 concrete sentences) explaining what happens and why it matters to the story/argument
-- sceneBullets: 5 to 6 chronological scene-by-scene bullet points (naming real characters, places, and exact events)`
+- recap: 1 rich, readable synopsis paragraph (6 to 8 concrete sentences) explaining everything that happens in order and why it matters
+- sceneBullets: 6 to 8 chronological scene-by-scene bullet points (naming real characters, places, and verified events)`
 
             const { data, model } = await callGeminiJson<{
               recap: string
@@ -1197,7 +1273,8 @@ Avoid vague generic phrasing. Return JSON with:
                 },
                 required: ['recap', 'sceneBullets'],
               },
-              ['gemini-3-flash-preview', 'gemini-3.1-flash-lite'],
+              ['gemini-3.1-flash-lite', 'gemini-3.5-flash-lite', 'gemini-helium'],
+              { useSearch: true },
             )
 
             res.statusCode = 200
